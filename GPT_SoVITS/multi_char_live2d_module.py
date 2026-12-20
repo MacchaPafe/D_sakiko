@@ -909,12 +909,10 @@ class Live2DModule:
         self.character_list = characters
         self.active_slots = self._build_default_active_slots()
 
-        from live2d_support.multi_char_scene import background_root
-        back_img_png = list(background_root().glob("*.png"))
-        back_img_jpg = list(background_root().glob("*.jpg"))
-        if not (back_img_png + back_img_jpg):
-            raise FileNotFoundError("没有找到背景图片文件(.png/.jpg)，自带的也被删了吗...")
-        self.BACK_IMAGE = max((back_img_jpg + back_img_png), key=os.path.getmtime)
+        from theater_generation.assets import AssetCatalog
+        self.BACK_IMAGE = AssetCatalog().opening_background()
+        if self.BACK_IMAGE is None:
+            raise FileNotFoundError("没有找到可读取的背景图片（.png/.jpg）")
         # print("Live2D初始化...OK")
 
     def onStartCallback_emotion_version(self,audio_file_path):

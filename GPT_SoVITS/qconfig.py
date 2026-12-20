@@ -264,6 +264,9 @@ class DSakikoConfig(QConfig):
     )
 
     # 小剧场舞台字幕显示偏好，独立于剧本保存。
+    theater_image_provider = ConfigItem("ui_state", "theater_image_provider", "")
+    theater_image_consent = ConfigItem("ui_state", "theater_image_consent", "")
+    theater_auto_voice = ConfigItem("ui_state", "theater_auto_voice", False, validator=BoolValidator())
     multi_char_subtitle_mode = OptionsConfigItem(
         "ui_state", "multi_char_subtitle_mode", "both",
         validator=OptionsValidator(["original", "translation", "both"]),

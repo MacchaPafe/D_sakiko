@@ -100,7 +100,6 @@ def test_opening_roles_use_saved_ids_after_rename_or_package_removal(host, insta
 
     assert host.current_chat is chat
     assert host.current_char_index == [2 if installed else None, 1]
-    assert host.can_generate_audio_for_current_chat is installed
     assert host.two_char_names[0] == ("甲新名" if installed else "甲旧名（alpha）（未安装）")
     assert ("未安装" in host.messages_box.setText.call_args.args[0]) is not installed
     command = take_command(host)
@@ -325,8 +324,7 @@ def test_real_gui_initializes_formal_load_before_bgm_without_user_storage(app, m
                 message_list=[Message.from_dict({"character_name": "A", "text": "已保存剧本"})])
     manager = SimpleNamespace(chat_list=[chat], storage_notices=[], save=Mock())
     monkeypatch.setattr(multi_char_main, "get_chat_manager", lambda **kwargs: manager)
-    for kind in (multi_char_main.DisplayTalkText, multi_char_main.CommunicateThreadMessages,
-                 multi_char_main.CommunicateThreadDP2QT):
+    for kind in (multi_char_main.DisplayTalkText, multi_char_main.CommunicateThreadMessages):
         monkeypatch.setattr(kind, "start", lambda self: None)
     monkeypatch.setattr(ViewerGUI, "_build_active_slots_payload", lambda self, **kwargs: {
         "type": "set_active_slots", "slots": [{"character_name": name, "model_json_path": None}
@@ -338,7 +336,7 @@ def test_real_gui_initializes_formal_load_before_bgm_without_user_storage(app, m
     chars = [SimpleNamespace(character_name=name, character_folder_name=name,
                              has_valid_voice_model=lambda: False) for name in ("A", "B")]
     commands = Queue()
-    gui = ViewerGUI(chars, Queue(), Queue(), Queue(), SimpleNamespace(), Queue(), commands, Queue())
+    gui = ViewerGUI(chars, Queue(), SimpleNamespace(), Queue(), commands, Queue())
     try:
         command = commands.get_nowait()
         assert command["action"] == "load" and command["messages"][0]["text"] == "已保存剧本"

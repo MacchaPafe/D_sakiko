@@ -12,7 +12,7 @@ from PyQt5.QtGui import QColor, QDrag, QIcon, QImageReader, QPalette
 from PyQt5.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QStackedLayout, QFrame, QLabel, QTabBar,
                              QLineEdit, QPlainTextEdit, QListWidget, QListWidgetItem, QListView, QPushButton,
                              QMessageBox, QDoubleSpinBox, QSlider, QApplication, QStyle, QSizePolicy,
-                             QCheckBox, QFileDialog, QMenu, QToolButton, QToolTip, QDialog, QButtonGroup, QWidgetAction,
+                             QCheckBox, QMenu, QToolButton, QToolTip, QDialog, QButtonGroup, QWidgetAction,
                              QStyleOptionToolButton, QStylePainter)
 
 from chat.chat import Message
@@ -35,7 +35,8 @@ from ui_small_theater.multi_char_mode_bar import SceneModeBar
 from ui_small_theater.multi_char_style import editor_font, editor_stylesheet
 from ui_small_theater.multi_char_timeline import MultiCharTimeline, MIME, _character_pill_color
 from ui_small_theater.multi_char_windows import MultiCharWindowLayout
-from ui_qt.components.custom_bgm_dialog import BGM_DIRECTORY, CustomBGMDialog
+from ui_qt.components.custom_bgm_dialog import BGM_DIRECTORY
+from .asset_library import AssetLibrary
 from ui_constants import char_info_json
 
 
@@ -1402,11 +1403,14 @@ class MultiCharEditor(QObject):
         """复用音乐管理与试听窗口，只把选择结果保存到本句。"""
         bgm = (self.message.scene_before or {}).get("bgm") or {}
         current = str(BGM_DIRECTORY / bgm["file"]) if bgm.get("file") else self.owner._current_bgm_path
-        dialog = CustomBGMDialog(self.resource_window, current_path=current, selection_only=True)
+        dialog = AssetLibrary(self.resource_window, group='bgm', current_path=current)
         muted = self.owner.bgm_player.isMuted()
         self.owner.bgm_player.setMuted(True)
-        result = dialog.exec_()
-        self.owner.bgm_player.setMuted(muted)
+        try:
+            result = dialog.exec_()
+        finally:
+            self.owner.bgm_player.setMuted(muted)
+            dialog.deleteLater()
         if result != QDialog.Accepted:
             self.sync_scene_controls()
             return
@@ -1495,10 +1499,12 @@ class MultiCharEditor(QObject):
 
     def choose_background(self):
         """校验根目录、图片类型与解码结果，只持久保存背景文件名。"""
-        filename, _ = QFileDialog.getOpenFileName(
-            self.resource_window, "选择背景图片", str(background_root()), "背景图片 (*.png *.jpg)",
-        )
-        if not filename:
+        current = (self.message.scene_before or {}).get("background")
+        dialog = AssetLibrary(self.resource_window, group="backgrounds", current_path=current)
+        result = dialog.exec_()
+        filename = dialog.selected_path
+        dialog.deleteLater()
+        if result != QDialog.Accepted or not filename:
             self.sync_scene_controls()
             return
         try:

@@ -14,6 +14,7 @@ from typing import cast, TYPE_CHECKING, Optional
 
 from character import CharacterAttributes
 from inference_cli import synthesize
+from runtime.audio_files import VoiceModelLoadError
 from qconfig import d_sakiko_config
 from runtime.voice_residency import VoiceResidencyPolicy
 
@@ -734,7 +735,8 @@ class AudioGenerate:
         if result_type == "synthesize_result":
             return cast(str, result.get("output_wav_path", SILENCE_WAV_PATH))
         if result_type == "error":
-            raise RuntimeError(self._format_worker_error_result(result))
+            error_type = VoiceModelLoadError if result.get("model_load_failed") else RuntimeError
+            raise error_type(self._format_worker_error_result(result))
         return SILENCE_WAV_PATH
 
     def submit_voice_task(self, command: WorkerCommand) -> VoiceTaskHandle:

@@ -21,8 +21,7 @@ from chat.chat import Chat, Message
 
 class FillHost(QWidget):
     """只装配本次流程，实际使用生产方法和 QThread 信号。"""
-    for method in ("fill_missing_audio", "_advance_audio_fill", "_record_audio_fill",
-                   "_audio_fill_thread_finished", "_finish_audio_fill", "regenerate_audio",
+    for method in ("fill_missing_audio", "_voice_character", "regenerate_audio",
                    "regenerate_audio_continue", "finish_audio_regeneration", "replace_audio_path",
                    "set_playback_block"):
         locals()[method] = getattr(ViewerGUI, method)
@@ -103,6 +102,147 @@ def line(text, **kwargs):
     return Message.from_dict({"character_name": "A", "text": text, **kwargs})
 
 
+def test_grouped_voice_stops_after_current_save(host):
+    """按首次出场顺序分组，停止时保存当前句，不合成后续台词。"""
+    host.current_chat.message_list = [line("甲一"), line("乙", character_name="B"), line("甲二")]
+    host.gate.clear()
+    host.fill_missing_audio()
+    window = host.voice_dialog
+    wait_for(lambda: host.attempts == ["甲一"])
+    window.close()
+    assert window.isVisible() and not window.action.isEnabled()
+    host.gate.set()
+    wait_for(lambda: host._audio_fill is None)
+    assert host.attempts == ["甲一"] and host._save_chat.call_count == 1
+    assert window.batch.count("pending") == 2 and window.panel.retry.isHidden()
+    window.close()
+    host.fill_missing_audio()
+    wait_for(lambda: host._audio_fill is None)
+    assert host.attempts == ["甲一", "乙", "甲二"]
+
+
+def test_model_failure_skips_role_then_retries_only_that_group(host):
+    """模型损坏时同角色仅请求一次，其他角色正常合成，修复后可重试整组。"""
+    from runtime.audio_files import VoiceModelLoadError
+
+    original = host.audio_gen_module.generate_audio_for_character_sync
+    calls = []
+
+    def broken(text, *args, **kwargs):
+        """第一位角色模拟权重加载失败，第二位生成有效音频。"""
+        calls.append(text)
+        if text.startswith("甲"):
+            raise VoiceModelLoadError("模型无法加载")
+        return original(text, *args, **kwargs)
+
+    host.audio_gen_module.generate_audio_for_character_sync = broken
+    host.current_chat.message_list = [line("甲一"), line("乙", character_name="B"), line("甲二")]
+    host.fill_missing_audio()
+    wait_for(lambda: host._audio_fill is None)
+    assert calls == ["甲一", "乙"] and host.voice_dialog.batch.count("failed") == 2
+    host.audio_gen_module.generate_audio_for_character_sync = original
+    # 重试途中停止，下一次仍应能单独重试尚未重新请求的第二句。
+    host.gate.clear()
+    host.voice_dialog.panel.retry.click()
+    wait_for(lambda: host.attempts == ["乙", "甲一"])
+    host.voice_dialog.action.click()
+    host.gate.set()
+    wait_for(lambda: host._audio_fill is None)
+    assert host.voice_dialog.batch.count("failed") == 1
+    host.voice_dialog.panel.retry.click()
+    wait_for(lambda: host._audio_fill is None)
+    assert host.attempts == ["乙", "甲一", "甲二"]
+    assert host.voice_dialog.batch.count("done") == 3
+
+
+@pytest.mark.parametrize("mode", ["continue", "rewrite", "create", "empty"])
+def test_generated_voice_uses_saved_ids_and_survives_director_retry(host, app, tmp_path, mode, monkeypatch):
+    """四种模式仅给提交的新台词配音，重试导演后仍可精确补回失败句。"""
+    from .theater_generation_ui_test import connected_dialog
+    from .theater_pipeline_test import line as spoken
+    from chat.chat import ChatManager
+
+    dialog, offline = connected_dialog(app, tmp_path, existing=mode != "empty")
+    dialog.setParent(host, dialog.windowFlags())
+    dialog.show()
+    host.current_chat = dialog.roster.chat
+    host.character_list = list(dialog.roster.characters.values())
+    host._save_chat.side_effect = lambda: dialog.manager.save(dialog.archive) or True
+    offline.answers["writer"] = [dict(spoken(key), text=text) for key, text in (
+        ("actor1", "乙一"), ("actor0", "甲一"), ("actor1", "乙二"), ("", "旁白"))]
+    offline.answers["scene_director"] = "bad"
+    host.fail_texts.add("甲一")
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
+    if mode != "empty":
+        dialog.show_mode(mode)
+    form = dialog.pages.currentWidget().widget()
+    if mode == "rewrite":
+        form.lines.selectRow(1)
+        form.idea.setPlainText("重写")
+    form.audio.click()
+    host.gate.clear()
+    dialog.submit.click()
+    page = dialog.progress
+    wait_for(lambda: bool(host.attempts))
+    assert page.state == "audio" and page.reader.extraSelections()
+    assert page.rows["scene_director"].retry.isHidden()
+    assert page.voice_panel.bar.maximum() == 3
+    assert not any(msg.audio_path for msg in dialog.saved.chat.message_list)
+    host.gate.set()
+    wait_for(lambda: page.state == "done")
+    assert host.attempts == ["乙一", "乙二", "甲一"]
+    assert not page.reader.extraSelections() and page.voice_panel.retry.isVisible()
+    offline.answers["scene_director"] = {}
+    page.rows["scene_director"].retry.click()
+    wait_for(lambda: page.state == "done")
+    assert len(host.attempts) == 3
+    host.fail_texts.clear()
+    page.voice_panel.retry.click()
+    wait_for(lambda: page.state == "done")
+    assert host.attempts[-1] == "甲一" and len(host.attempts) == 4
+    assert page.rows["tts"].icon.status == "done"
+    messages = ChatManager.load(dialog.archive).chat_list[0].message_list
+    assert [msg.id for msg in messages if msg.audio_path] == list(dialog.saved.new_message_ids[:3])
+    assert not any(msg.audio_path for msg in host.current_chat.message_list)
+    dialog.close()
+
+
+def test_voice_preference_shared_across_lazy_forms(app, tmp_path):
+    """首次进入和重新切回的页签都跟随全局选项，程序同步勾选不重复写配置。"""
+    from .theater_generation_ui_test import connected_dialog
+
+    dialog, _ = connected_dialog(app, tmp_path)
+    changes = []
+    dialog.save_audio_preference = changes.append
+    dialog.show_mode("continue")
+    dialog.pages.currentWidget().widget().audio.click()
+    for mode in ("rewrite", "create", "continue"):
+        dialog.show_mode(mode)
+        assert dialog.pages.currentWidget().widget().audio.isChecked()
+    dialog.pages.currentWidget().widget().audio.click()
+    assert not any(scroll.widget().audio.isChecked() for scroll in dialog.forms.values())
+    assert changes == [True, False]
+    dialog.close()
+
+
+def test_voice_skips_unavailable_cast_after_save(host, app, tmp_path):
+    """若所有角色均缺少可用模型，剧本仍保存成功且无需启动推理。"""
+    from .theater_generation_ui_test import connected_dialog
+
+    dialog, _ = connected_dialog(app, tmp_path, existing=False)
+    dialog.setParent(host, dialog.windowFlags())
+    dialog.show()
+    host.character_list = []
+    dialog.pages.currentWidget().widget().audio.click()
+    dialog.submit.click()
+    page = dialog.progress
+    wait_for(lambda: page.state == "done")
+    assert dialog.saved and page.rows["tts"].icon.status == "skipped"
+    assert page.voice.skipped == 2
+    assert host._audio_fill is None and not host.attempts
+    dialog.close()
+
+
 def test_scan_preserves_valid_and_skips_ineligible(host, tmp_path):
     valid = tmp_path / "valid.wav"
     sf.write(str(valid), [0.0] * 800, 8000)
@@ -118,7 +258,7 @@ def test_scan_preserves_valid_and_skips_ineligible(host, tmp_path):
     assert host.attempts == ["缺失", "损坏", "新句"]
     assert host.current_chat.message_list[0].as_dict() == original
     assert "待补齐 3 句，已有音频 1 句，跳过 3 句" in host.confirmations[0]
-    assert "成功 3 句，失败 0 句，跳过 3 句" in QMessageBox.information.call_args.args[2]
+    assert "成功 3 句，失败 0 句，跳过 3 句" in host.voice_dialog.panel.current.text()
     assert host._save_chat.call_count == 3
     assert not any(call.args[0] == "single" for call in host.send_playback_command.call_args_list)
     assert not host._playback_blocked_reasons
@@ -130,11 +270,11 @@ def test_failure_continues_and_retry_only_fills_remaining(host):
     host.fail_texts.add("失败")
     host.fill_missing_audio()
     wait_for(lambda: host._audio_fill is None)
-    assert "成功 2 句，失败 1 句" in QMessageBox.information.call_args.args[2]
+    assert "成功 2 句，失败 1 句" in host.voice_dialog.panel.current.text()
     assert host._save_chat.call_count == 2
     host.attempts.clear()
     host.fail_texts.clear()
-    host.fill_missing_audio()
+    host.voice_dialog.panel.retry.click()
     wait_for(lambda: host._audio_fill is None)
     assert host.attempts == ["失败"]
 
@@ -157,9 +297,9 @@ def test_save_failure_stops_and_rolls_back_even_when_finished_reenters(host):
     wait_for(lambda: host._audio_fill is None)
     assert first.as_dict() == original
     assert host.attempts == ["保存失败"]
-    assert QMessageBox.information.call_args.args[1] == "音频补齐已停止"
-    assert "成功 0 句，失败 1 句" in QMessageBox.information.call_args.args[2]
-    assert "剩余 1 句未处理" in QMessageBox.information.call_args.args[2]
+    assert "保存失败" in host.voice_dialog.title.text()
+    assert "成功 0 句，失败 1 句" in host.voice_dialog.panel.current.text()
+    assert "剩余 1 句未处理" in host.voice_dialog.panel.current.text()
     assert not host._playback_blocked_reasons
 
 

@@ -93,16 +93,10 @@ def test_theater_playlist_and_replay_keep_speaker_selections(tmp_path: Path, mon
     from multi_char_live2d_module import Live2DModule
 
     selections = [{"motion": "nod", "expression": "smile"}, {"motion": "serious", "expression": "sad"}]
-    host = SimpleNamespace(
-        original_response=[{"speaker": speaker, "text": text, "performance": selection}
-                           for speaker, text, selection in zip(("灯", "爱音"), ("你好", "嗯"), selections)],
-        char_talk_texts_match_original_response_indices=["char_0", "char_1"],
-        char_0_talk_texts=["你好"], char_1_talk_texts=["嗯"],
-        char_0_audio_path_list=[], char_1_audio_path_list=[], current_char_index=[0, 1],
-        character_list=[SimpleNamespace(character_name="灯"), SimpleNamespace(character_name="爱音")],
-        _next_turn_uid=Mock(side_effect=["1", "2"]), _safe_get_audio_path=Mock(return_value=None),
-    )
-    playlist = ViewerGUI._build_playlist_queue(host)
+    messages = [ViewerGUI._message_from_turn_dict(
+        {"character_name": speaker, "text": text, "performance": selection})
+        for speaker, text, selection in zip(("灯", "爱音"), ("你好", "嗯"), selections)]
+    playlist = ViewerGUI._playback_messages(SimpleNamespace(), SimpleNamespace(message_list=messages))
     assert [item["character_name"] for item in playlist] == ["灯", "爱音"]
     assert [item["performance"] for item in playlist] == selections
     assert ViewerGUI._message_from_turn_dict(playlist[1]).performance.as_dict() == selections[1]

@@ -24,12 +24,12 @@ def test_music_mode_duration_visibility_and_saved_values(editor, monkeypatch, tm
     dialog = Mock(selected_path=str(tmp_path / "test.wav"))
     dialog.exec_.return_value = QDialog.Accepted
     create = Mock(return_value=dialog)
-    monkeypatch.setattr(module, "CustomBGMDialog", create)
+    monkeypatch.setattr(module, "AssetLibrary", create)
     editor.scene_toggle.setChecked(True)
     assert editor.bgm_file.isHidden()
     assert all(row.isHidden() for row, _, _ in editor.bgm_durations.values())
     editor.bgm_buttons["play"].click()
-    assert create.call_args.kwargs["selection_only"]
+    assert create.call_args.kwargs["group"] == "bgm"
     assert editor.message.scene_before["bgm"] == {
         "action": "play", "file": "test.wav", "fade_out_ms": 500, "fade_in_ms": 500}
     assert not editor.bgm_file.isHidden()
@@ -61,7 +61,7 @@ def test_cancel_music_selection_keeps_original_scene(editor, monkeypatch):
     import ui_small_theater.multi_char_editor as module
     dialog = Mock(selected_path=None)
     dialog.exec_.return_value = QDialog.Rejected
-    monkeypatch.setattr(module, "CustomBGMDialog", Mock(return_value=dialog))
+    monkeypatch.setattr(module, "AssetLibrary", Mock(return_value=dialog))
     saves = editor.owner.saved
     editor.bgm_buttons["play"].click()
     assert editor.message.scene_before is None and editor.owner.saved == saves
@@ -299,7 +299,7 @@ def test_black_slider_keyboard_change_saves_one_step(editor):
 
 
 def test_background_picker_only_accepts_decodable_direct_child(editor, monkeypatch, tmp_path):
-    """系统选择器不能通过扩展名或初始目录绕过根目录及图片解码校验。"""
+    """素材库不能通过扩展名或初始目录绕过根目录及图片解码校验。"""
     import ui_small_theater.multi_char_editor as module
     root = tmp_path / "live2d_related"
     root.mkdir()
@@ -314,8 +314,14 @@ def test_background_picker_only_accepts_decodable_direct_child(editor, monkeypat
     monkeypatch.setattr(module, "background_root", lambda: root)
     original_path = module.background_path
     monkeypatch.setattr(module, "background_path", lambda filename: original_path(filename, root=root))
-    picker = Mock(side_effect=[("", ""), (str(outside), ""), (str(invalid), ""), (str(valid), "")])
-    monkeypatch.setattr(QFileDialog, "getOpenFileName", picker)
+    def picker(*args, **kwargs):
+        """模拟素材库返回取消、越界、损坏和正常路径。"""
+        dialog = Mock(selected_path=next(paths))
+        dialog.exec_.return_value = QDialog.Accepted if dialog.selected_path else QDialog.Rejected
+        return dialog
+
+    paths = iter(["", str(outside), str(invalid), str(valid)])
+    monkeypatch.setattr(module, "AssetLibrary", picker)
     warning = Mock()
     monkeypatch.setattr(QMessageBox, "warning", warning)
     for _ in range(3):

@@ -19,7 +19,7 @@ os.chdir(script_dir)
 
 from character import CharacterAttributes
 from log import get_logger, setup_worker_logging
-from runtime.audio_files import allocate_output_wav_path
+from runtime.audio_files import VoiceModelLoadError, allocate_output_wav_path
 from qconfig import d_sakiko_config
 
 logger = get_logger(__name__)
@@ -636,7 +636,10 @@ class CharacterVoiceRuntime:
         import numpy as np
 
         self.apply_payload(payload)
-        tts = tts_manager.get_tts_for_runtime(self)
+        try:
+            tts = tts_manager.get_tts_for_runtime(self)
+        except Exception as exc:
+            raise VoiceModelLoadError(str(exc)) from exc
 
         prompt_text = payload.get("prompt_text")
         if isinstance(prompt_text, str):
@@ -759,7 +762,8 @@ def put_ack(connection: Connection, command: str, character_name: str, ok: bool,
     )
 
 
-def put_error(connection: Connection, command: str, character_name: str, message: str, request_id: str = '') -> None:
+def put_error(connection: Connection, command: str, character_name: str, message: str, request_id: str = '',
+              *, model_load_failed: bool = False) -> None:
     """向主进程返回一条错误结果。"""
     connection.send(
         {
@@ -768,6 +772,7 @@ def put_error(connection: Connection, command: str, character_name: str, message
             "request_id": request_id,
             "character_name": character_name,
             "message": message,
+            "model_load_failed": model_load_failed,
         }
     )
 
@@ -1032,4 +1037,5 @@ def synthesize(
             runtime = runtime_registry.get(character_name)
             if runtime is not None:
                 runtime.last_error = str(exc)
-            put_error(connection, "synthesize", character_name, str(exc), request_id)
+            put_error(connection, "synthesize", character_name, str(exc), request_id,
+                      model_load_failed=isinstance(exc, VoiceModelLoadError))

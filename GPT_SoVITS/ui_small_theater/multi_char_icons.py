@@ -36,6 +36,7 @@ def reference_audio_settings_icon():
 
 
 def _tinted_icon(filename, color):
+    """按 SVG 的透明轮廓着色，提供常用显示尺寸。"""
     renderer = QSvgRenderer(str(Path(__file__).parents[1] / "icons" / filename))
     icon = QIcon()
     for size in (16, 20, 24, 32, 48, 64):
@@ -48,6 +49,26 @@ def _tinted_icon(filename, color):
         painter.end()
         icon.addPixmap(pixmap)
     return icon
+
+
+def set_generation_icon(button, symbol, pixels, color, checked_color=None):
+    """给生成页图标预留随字号缩放的文字间距，并由 Qt 切换选中颜色。"""
+    icon = QIcon()
+    size = QSize(pixels + round(pixels * .22), pixels)
+    for state, tint in ((QIcon.Off, color), (QIcon.On, checked_color)):
+        if not tint:
+            continue
+        source = _tinted_icon("multi_char_expression.svg", tint) if symbol == "smile" else symbol.icon(color=tint)
+        for scale in (1, 2):
+            canvas = QPixmap(size * scale)
+            canvas.fill(Qt.transparent)
+            painter = QPainter(canvas)
+            side = pixels * scale
+            source.paint(painter, 0, 0, side, side)
+            painter.end()
+            icon.addPixmap(canvas, QIcon.Normal, state)
+    button.setIconSize(size)
+    button.setIcon(icon)
 
 
 def set_button_icon(button, name, font_source):

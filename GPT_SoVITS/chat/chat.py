@@ -697,7 +697,7 @@ class SmallTheaterPromptGenerator(SystemPromptGenerator):
     """
     小剧场模式下，单个 AI 生成整个小剧场剧本所使用的 system prompt。
     这个 generator 目前并没有实际使用，只是用来存储涉及到的角色信息的。
-    在 dp_local_multi_char.py 中，system prompt 固定，通过 Chat.meta 字段存储的小剧场信息动态拼接得到 user prompt。
+    新版小剧场由 theater_generation 负责渲染提示词，保留本类以读取原有存档。
     该类目前没有参与 prompt 的生成。
     """
     def __init__(self, character_names: List[str]):

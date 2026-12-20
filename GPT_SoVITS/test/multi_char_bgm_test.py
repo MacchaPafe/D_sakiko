@@ -346,9 +346,9 @@ def test_music_picker_keeps_scene_selection_separate_from_global_setting(app, mo
 
 
 def test_cancel_manual_picker_keeps_current_scene_music_not_default(host, monkeypatch):
-    dialog = SimpleNamespace(exec_=lambda: QDialog.Rejected, selected_path=None)
+    dialog = SimpleNamespace(deleteLater=Mock(), exec_=lambda: QDialog.Rejected, selected_path=None)
     create = Mock(return_value=dialog)
-    monkeypatch.setattr(main, "CustomBGMDialog", create)
+    monkeypatch.setattr(main, "AssetLibrary", create)
     config_set = Mock()
     monkeypatch.setattr(main.d_sakiko_config, "set", config_set)
     original = host._current_bgm_path
@@ -361,10 +361,10 @@ def test_cancel_manual_picker_keeps_current_scene_music_not_default(host, monkey
 
 def test_manual_picker_applies_selected_music_after_dialog_closes(host, monkeypatch):
     selected = str(Path(host._current_bgm_path).with_name("b.wav"))
-    dialog = SimpleNamespace(exec_=lambda: QDialog.Accepted, selected_path=selected)
-    monkeypatch.setattr(main, "CustomBGMDialog", Mock(return_value=dialog))
+    dialog = SimpleNamespace(deleteLater=Mock(), exec_=lambda: QDialog.Accepted, selected_path=selected)
+    monkeypatch.setattr(main, "AssetLibrary", Mock(return_value=dialog))
     config_set = Mock()
     monkeypatch.setattr(main.d_sakiko_config, "set", config_set)
     host.set_bgm()
     assert host._current_bgm_path == selected and host.bgm_player.state() == QMediaPlayer.PlayingState
-    config_set.assert_not_called()
+    config_set.assert_called_once_with(main.d_sakiko_config.multi_char_background_music_path, selected)

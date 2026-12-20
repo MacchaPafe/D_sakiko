@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import sys, os,json,re,ast
+import sys, os
 from html import escape
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
@@ -21,12 +21,11 @@ from qconfig import DEFAULT_MULTI_CHAR_BGM_PATH, d_sakiko_config
 from ui_qt.components.custom_bgm_dialog import (
     BGM_DIRECTORY,
     SUPPORTED_BGM_SUFFIXES,
-    CustomBGMDialog,
     validate_bgm_media_file,
 )
 
 import time,copy
-import threading
+from ui_small_theater.asset_library import AssetLibrary
 import zipfile
 import uuid
 
@@ -412,23 +411,6 @@ class CommunicateThreadMessages(QThread):
             self.message_signal.emit(self.message)
 
 
-class CommunicateThreadDP2QT(QThread):
-    response_signal = pyqtSignal(str)
-
-    def __init__(self, dp2qt_queue):
-        super().__init__()
-        self.dp2qt_queue = dp2qt_queue
-
-    def run(self):
-        while True:
-            try:
-                data = self.dp2qt_queue.get()
-            except EOFError:
-                break
-            if data=='EXIT':
-                break
-            self.response_signal.emit(data)
-
 class DisplayTalkText(QThread):
     talk_text_signal=pyqtSignal(dict)
     stage_closed = pyqtSignal()
@@ -453,10 +435,14 @@ def theater_voice_options(owner, character):
 
 
 class WaitUntilAudioGenModuleSynthesisComplete(QThread):
+    """后台执行语音合成，单独标记模型加载失败，供批量任务跳过同角色后续请求。"""
+
     synthesis_complete_signal = pyqtSignal(list)
     synthesis_failed_signal = pyqtSignal(str)
+
     def __init__(self, audio_gen_module, char_texts_list, character, sakiko_state, audio_language_choice,
                  char_emotions_list=None, generation_options=None):
+        """保存本次合成的角色、形态、台词和语音配置。"""
         super().__init__()
         self.audio_gen_module = audio_gen_module
         self.char_texts_list = char_texts_list
@@ -465,11 +451,17 @@ class WaitUntilAudioGenModuleSynthesisComplete(QThread):
         self.audio_language_choice = audio_language_choice
         self.char_emotions_list = char_emotions_list or []
         self.generation_options = dict(generation_options or {})
+        self.model_load_failed = False
 
     def run(self):
         """合成角色台词并返回音频，异常时报告失败以保留旧剧本。"""
+        from runtime.audio_files import VoiceModelLoadError
         try:
             self.synthesize()
+        except VoiceModelLoadError:
+            self.model_load_failed = True
+            logger.exception("小剧场角色语音模型加载失败")
+            self.synthesis_failed_signal.emit("语音模型加载失败")
         except Exception:
             logger.exception("小剧场语音合成失败")
             self.synthesis_failed_signal.emit("语音合成失败，原剧本已保留。")
@@ -505,129 +497,6 @@ class DragDropListWidget(QListWidget):
     def dropEvent(self, event):
         super().dropEvent(event)
         self.order_changed.emit()  # 在拖拽完成后发出信号
-
-
-class MoreInfoDialog(QDialog):
-    """编辑小剧场场景和角色细节配置的对话框。"""
-
-    info_committed = pyqtSignal(dict)
-
-    def __init__(self, char_name_0: str, char_name_1: str, initial_meta: Dict[str, Any], parent=None, replacing=False):
-        """展示设定副本，只有开始生成才提交；取消不改变设定或剧本。"""
-        super().__init__(parent)
-        self.setWindowTitle("写一些细节信息，引导大模型生成更符合预期的剧本吧（也可以都不填")
-        self.screen = QDesktopWidget().screenGeometry()
-        self.resize(int(0.35 * self.screen.width()), int(0.5 * self.screen.height()))
-
-        # 主布局，增加更大的内边距
-        main_layout = QVBoxLayout()
-        main_layout.setContentsMargins(25, 20, 25, 25)
-        main_layout.setSpacing(15)
-
-        # --- 角色 0 配置块 ---
-        group_0 = QGroupBox(f" 关于角色：{char_name_0} ")
-        layout_0 = QVBoxLayout(group_0)
-        layout_0.setContentsMargins(20, 30, 20, 20)
-
-        # 说话风格
-        h_layout_0_1 = QHBoxLayout()
-        h_layout_0_1.addWidget(QLabel("说话风格:"), 1)
-        self.char_0_talk_style = QLineEdit()
-        self.char_0_talk_style.setPlaceholderText(f"如：素世面对爱音时带点不耐烦，但很关心")
-        h_layout_0_1.addWidget(self.char_0_talk_style, 4)
-        layout_0.addLayout(h_layout_0_1)
-
-        # 互动细节
-        h_layout_0_2 = QHBoxLayout()
-        h_layout_0_2.addWidget(QLabel("互动细节:"), 1)
-        self.char_0_inter_details = QLineEdit()
-        self.char_0_inter_details.setPlaceholderText(f"如：称爱音为'あのんちゃん'（小爱音）")
-        h_layout_0_2.addWidget(self.char_0_inter_details, 4)
-        layout_0.addLayout(h_layout_0_2)
-
-        main_layout.addWidget(group_0)
-
-        # --- 角色 1 配置块 ---
-        group_1 = QGroupBox(f" 关于角色：{char_name_1} ")
-        layout_1 = QVBoxLayout(group_1)
-        layout_1.setContentsMargins(20, 30, 20, 20)
-
-        h_layout_1_1 = QHBoxLayout()
-        h_layout_1_1.addWidget(QLabel("说话风格:"), 1)
-        self.char_1_talk_style = QLineEdit()
-        self.char_1_talk_style.setPlaceholderText("如：活泼开朗，有元气")
-        h_layout_1_1.addWidget(self.char_1_talk_style, 4)
-        layout_1.addLayout(h_layout_1_1)
-
-        h_layout_1_2 = QHBoxLayout()
-        h_layout_1_2.addWidget(QLabel("互动细节:"), 1)
-        self.char_1_inter_details = QLineEdit()
-        self.char_1_inter_details.setPlaceholderText(f"如：叫素世为'そよりん'（soyorin）")
-        h_layout_1_2.addWidget(self.char_1_inter_details, 4)
-        layout_1.addLayout(h_layout_1_2)
-
-        main_layout.addWidget(group_1)
-
-        # --- 情境配置 ---
-        group_sit = QGroupBox(" 对话发生的情境/话题 ")
-        layout_sit = QVBoxLayout(group_sit)
-        self.situation_input = QLineEdit()
-        self.situation_input.setPlaceholderText("比如：傍晚乐队练习结束，两人一起走在回家的路上...")
-        layout_sit.addWidget(self.situation_input)
-        main_layout.addWidget(group_sit)
-
-        if replacing:
-            warning = QLabel("生成成功后将替换当前剧本，包括音频与演出编排。\n点击左下角取消或生成失败会保留原剧本。")
-            warning.setWordWrap(True)
-            warning.setStyleSheet("color: #D9534F;")
-            main_layout.addWidget(warning)
-        self.auto_synthesize_audio = QCheckBox("拿到剧本后立即合成所有音频")
-        self.auto_synthesize_audio.setToolTip("勾选后将花费更多时间来进行语音合成，一步到位。\n如果不勾选，将直接展示无声的剧本，之后你也能够一键补全所有未合成的音频。")
-        self.auto_synthesize_audio.setStyleSheet("color: #7799CC")
-        self.auto_synthesize_audio.setChecked(True)
-        main_layout.addWidget(self.auto_synthesize_audio)
-        buttons = QHBoxLayout()
-        cancel_btn = QPushButton("取消")
-        cancel_btn.clicked.connect(self.reject)
-        buttons.addWidget(cancel_btn)
-        self.commit_btn = QPushButton("开始生成！")
-        self.commit_btn.setToolTip("约消耗 1.2w-1.5w token")
-        self.commit_btn.clicked.connect(self.commit_info)
-        self.commit_btn.setObjectName("PrimaryBtn")
-        buttons.addWidget(self.commit_btn)
-        main_layout.addLayout(buttons)
-
-        self.setLayout(main_layout)
-
-        # 针对性的 QSS 美化
-        self.setStyleSheet(fluent_css)
-        self.initial_meta = copy.deepcopy(initial_meta) if isinstance(initial_meta, dict) else {}
-        character_0 = self.initial_meta.get("character_0", {})
-        character_1 = self.initial_meta.get("character_1", {})
-
-        self.char_0_talk_style.setText(character_0.get("talk_style", ""))
-        self.char_0_inter_details.setText(character_0.get("interaction_details", ""))
-        self.char_1_talk_style.setText(character_1.get("talk_style", ""))
-        self.char_1_inter_details.setText(character_1.get("interaction_details", ""))
-        self.situation_input.setText(self.initial_meta.get("situation", ""))
-
-    def commit_info(self) -> None:
-        """仅提交草稿；主界面保存并成功投递请求后才关闭窗口。"""
-        if not self.commit_btn.isEnabled():
-            return
-        self.commit_btn.setEnabled(False)
-        payload = {
-            "character_0": {
-                "talk_style": self.char_0_talk_style.text(),
-                "interaction_details": self.char_0_inter_details.text(),
-            },
-            "character_1": {
-                "talk_style": self.char_1_talk_style.text(),
-                "interaction_details": self.char_1_inter_details.text(),
-            },
-            "situation": self.situation_input.text(),
-        }
-        self.info_committed.emit(payload)
 
 
 class ElementEditorDialog(QDialog):
@@ -918,6 +787,9 @@ class SettingsDialog(QDialog):
         btn_open_motion_editor.clicked.connect(self.open_motion_editor)
         more_function_layout.addWidget(btn_open_global_settings)
         more_function_layout.addWidget(btn_open_motion_editor)
+        self.btn_assets = QPushButton("小剧场素材库")
+        self.btn_assets.clicked.connect(self.open_assets)
+        more_function_layout.addWidget(self.btn_assets)
         more_function_group.setLayout(more_function_layout)
         layout.addWidget(more_function_group)
 
@@ -951,6 +823,19 @@ class SettingsDialog(QDialog):
                 button.setStyleSheet("QPushButton:disabled { color: #A6B3C7; }")
             self.btn_set_bgm.setToolTip("在编排器场景配置中切换 BGM")
         self.refresh_roles()
+
+    def open_assets(self):
+        """素材库从当前设置窗口打开，编排模式下也可独立预览。"""
+        dialog = AssetLibrary(self)
+        stage = self.parent_gui.bgm_player
+        muted = stage.isMuted()
+        dialog.music.player.stateChanged.connect(
+            lambda state: stage.setMuted(muted or state == QMediaPlayer.PlayingState))
+        try:
+            dialog.exec_()
+        finally:
+            stage.setMuted(muted)
+            dialog.deleteLater()
 
     def refresh_roles(self):
         """主界面允许全剧换装，编排器和语音卡沿用当前两席。"""
@@ -1133,9 +1018,7 @@ class ViewerGUI(QWidget):
     def __init__(self,
                  characters,
 
-                 qt2dp_queue,
                  message_queue,
-                 dp2qt_queue,
                  audio_gen_module,
                  to_live2d_module_queue,
                  to_live2d_change_character_queue,
@@ -1268,6 +1151,7 @@ class ViewerGUI(QWidget):
         self.generate_btn = QPushButton("▶ 剧本生成")
         self.generate_btn.setCursor(Qt.PointingHandCursor)
         self.generate_btn.clicked.connect(self.start_generation)
+        self.generate_btn.setToolTip("点击生成、续写或重写剧本")
 
         # 【关键步骤】设置 ObjectName，对应 CSS 中的 #PrimaryBtn
         self.generate_btn.setObjectName("PrimaryBtn")
@@ -1331,9 +1215,7 @@ class ViewerGUI(QWidget):
 
         self.setStyleSheet(fluent_css)
 
-        self.qt2dp_queue = qt2dp_queue
         self.message_queue = message_queue
-        self.dp2qt_queue = dp2qt_queue
         self.audio_gen_module = audio_gen_module    #这个没办法，只能把整个实例传进来
         self.audio_gen_module.speed=0.94
         self.audio_gen_module.pause_second=0.6
@@ -1348,28 +1230,14 @@ class ViewerGUI(QWidget):
         self.mes_thread=CommunicateThreadMessages(self.message_queue)
         self.mes_thread.message_signal.connect(self.handle_messages)
         self.mes_thread.start()
-        self.response_thread=CommunicateThreadDP2QT(self.dp2qt_queue)
-        self.response_thread.response_signal.connect(self.handle_response)
-        self.response_thread.start()
-
         self.character_list = characters
         self.current_char_index = [0, 1]
-        self.original_response = []
-        self.char_0_talk_texts = []
-        self.char_0_audio_path_list = []
-        self.char_talk_texts_match_original_response_indices = []
-        self.char_1_talk_texts = []
-        self.char_1_audio_path_list = []
         self.chat_manager: ChatManager = get_chat_manager(write_scope=ChatType.SMALL_THEATER)
         self.chat_manager.storage_notice = self.message_queue.put
         for notice in self.chat_manager.storage_notices:
             self.message_queue.put(notice)
         self.current_chat: Optional[Chat] = None
         self.sakiko_state=True  #黑祥
-        # 当前对话是否可以生成音频（即当前对话中，两个角色是否都有语音模型）
-        self.can_generate_audio_for_current_chat = True
-        self.pending_turn_uids: set[str] = set()
-        self._generation_serial = 0
         self.settings_dialog: Optional[SettingsDialog] = None
         self.ensure_theater_chat_exists()
         if self.current_chat is not None:
@@ -1730,10 +1598,6 @@ class ViewerGUI(QWidget):
             return TheaterMeta()
         return self.current_chat.get_theater_meta()
 
-    def _build_dp_user_input(self) -> Dict[str, Any]:
-        """从当前 Chat 的 theater meta 组装给 dp 模块的输入数据。"""
-        return copy.deepcopy(self._ensure_current_chat_theater_meta().to_dict())
-
     def _character_name_from_index(self, char_index: int) -> str:
         """根据角色索引获取角色名，越界时返回兜底值。"""
         if 0 <= char_index < len(self.character_list):
@@ -1806,67 +1670,6 @@ class ViewerGUI(QWidget):
             self.message_queue.put("已自动修复 Live2D V3 模型动作组配置")
             logger.info("已自动修复 Live2D V3 模型动作组配置：%s", model_path)
         return True
-
-    def _next_turn_uid(self, turn_index: int) -> str:
-        """为本轮生成的每一句对话分配唯一序号，用于去重。"""
-        return f"{self._generation_serial}:{turn_index}"
-
-    @staticmethod
-    def _message_signature_from_dict(turn_data: Dict[str, Any]) -> Tuple[Any, ...]:
-        """用于回放场景去重的稳定签名。"""
-        return (
-            turn_data.get("character_name", ""),
-            turn_data.get("text", ""),
-            turn_data.get("translation", ""),
-            turn_data.get("emotion", ""),
-            turn_data.get("audio_path", ""),
-        )
-
-    def _safe_get_audio_path(self, audio_list: List[str], pointer: int) -> Optional[str]:
-        """安全读取语音路径，越界时返回 None。"""
-        if 0 <= pointer < len(audio_list):
-            return audio_list[pointer]
-        return None
-
-    def _build_playlist_queue(self, indices=None) -> List[Dict[str, Any]]:
-        """将模型返回的原始对话与音频结果组装为播放列表。"""
-        indices = self.current_char_index if indices is None else indices
-        char_0_text_pointer = 0
-        char_1_text_pointer = 0
-        playlist_queue: List[Dict[str, Any]] = []
-
-        for i, turn in enumerate(self.original_response):
-            emotion = turn.get("emotion", "normal")
-            translation = turn.get("translation", "")
-            turn_uid = self._next_turn_uid(i)
-
-            if self.char_talk_texts_match_original_response_indices[i] == 'char_0':
-                text = self.char_0_talk_texts[char_0_text_pointer]
-                audio_path = self._safe_get_audio_path(self.char_0_audio_path_list, char_0_text_pointer)
-                char_0_text_pointer += 1
-                char_name = self.character_list[indices[0]].character_name
-            elif self.char_talk_texts_match_original_response_indices[i] == 'char_1':
-                text = self.char_1_talk_texts[char_1_text_pointer]
-                audio_path = self._safe_get_audio_path(self.char_1_audio_path_list, char_1_text_pointer)
-                char_1_text_pointer += 1
-                char_name = self.character_list[indices[1]].character_name
-            else:
-                text = turn.get('text', '')
-                audio_path = None
-                char_name = turn.get('speaker', '未知角色')
-
-            one_turn = Message.from_dict({
-                "character_name": char_name,
-                "text": text,
-                "translation": translation,
-                "emotion": emotion,
-                "audio_path": audio_path,
-                "performance": turn.get("performance"),
-            }).as_dict()
-            one_turn["turn_uid"] = turn_uid
-            playlist_queue.append(one_turn)
-
-        return playlist_queue
 
     def _build_active_slots_payload(
             self,
@@ -2169,13 +1972,6 @@ class ViewerGUI(QWidget):
         self.current_char_index = [indices.get(role) for role in roster.opening]
         self.refresh_chat_display()
         self.refresh_chat_list()
-
-        self.can_generate_audio_for_current_chat = all(
-            index is not None and self.character_list[index].has_valid_voice_model()
-            for index in self.current_char_index
-        )
-        if 'dp_module' in globals():
-            setattr(dp_module, "if_generate_audio", self.can_generate_audio_for_current_chat)
 
         self.load_playback_script()
         self._refresh_open_settings_dialog()
@@ -2519,9 +2315,10 @@ class ViewerGUI(QWidget):
         if was_playing:
             self.bgm_player.pause()
 
-        dialog = CustomBGMDialog(parent=self, current_path=old_bgm)
+        dialog = AssetLibrary(parent=self, group="bgm", current_path=old_bgm)
         dialog.exec_()
         new_bgm = dialog.selected_path
+        dialog.deleteLater()
         if new_bgm is None:
             if was_playing:
                 self.bgm_player.play()
@@ -2530,6 +2327,8 @@ class ViewerGUI(QWidget):
 
         if new_bgm != old_bgm:
             loaded = self._load_bgm(new_bgm)
+            if loaded:
+                d_sakiko_config.set(d_sakiko_config.multi_char_background_music_path, new_bgm)
             recovered_from_failure = False
             if not loaded:
                 logger.error("新背景音乐载入失败，尝试恢复原背景音乐：%s", old_bgm)
@@ -2541,8 +2340,10 @@ class ViewerGUI(QWidget):
                 recovered_from_failure = loaded
             if loaded and was_playing and not recovered_from_failure:
                 self.bgm_player.play()
-        elif was_playing:
-            self.bgm_player.play()
+        else:
+            d_sakiko_config.set(d_sakiko_config.multi_char_background_music_path, new_bgm)
+            if was_playing:
+                self.bgm_player.play()
 
     def set_two_char_names(self):
         if self.current_chat is None:
@@ -2595,7 +2396,7 @@ class ViewerGUI(QWidget):
                           for index in self.current_char_index if index is not None)
             bindings = mask_actions(self.current_chat.get_custom_live2d_model_meta("祥子")) if self.current_chat and present and self.sakiko_state else {}
             for action in menu.actions():
-                action.setEnabled(action.data() in bindings and self.generate_btn.isEnabled() and not self.pending_turn_uids and (self.playback_idle_value is None or self.playback_idle_value.value))
+                action.setEnabled(action.data() in bindings and self.generate_btn.isEnabled() and getattr(self, "_generation_context", None) is None and (self.playback_idle_value is None or self.playback_idle_value.value))
         menu.aboutToShow.connect(refresh)
         return menu
 
@@ -2661,253 +2462,43 @@ class ViewerGUI(QWidget):
 
 
     def start_generation(self) -> None:
-        """主页生成入口只打开设定副本，不清空剧本或发送请求。"""
-        if getattr(self, "_audio_fill", None) is not None:
+        """模态生成期间阻止舞台播放，确认查看后一次性重绑最新剧本。"""
+        if (getattr(self, "_audio_fill", None) is not None or getattr(self, "_audio_regeneration", None)
+                or getattr(self, "_editor_request", None) or getattr(self, "performance_editor", None)
+                or getattr(self, "_generation_context", None) is not None):
             return
-        if self.current_chat is None or self._generation_context is not None:
+        if self.current_chat is None:
             return
-        chat = self.current_chat
-        indices = list(self.current_char_index)
-        if None in indices:
-            self.messages_box.setText("请先安装开场角色，再生成剧本。")
-            return
-        meta = copy.deepcopy(chat.meta.theater.to_dict())
-        if not meta.get("situation"):
-            meta["situation"] = chat.start_message or ""
-        dialog = MoreInfoDialog(
-            self.character_list[indices[0]].character_name,
-            self.character_list[indices[1]].character_name,
-            meta, self, replacing=bool(chat.message_list),
-        )
-        dialog.info_committed.connect(lambda data: self.submit_generation(dialog, chat, indices, data))
-        dialog.exec_()
-        dialog.deleteLater()
+        from ui_small_theater.generation import GenerationDialog
+        from theater_generation.assets import AssetCatalog
+        from theater_generation.service import GenerationService
 
-    def submit_generation(self, dialog, chat, indices, data) -> None:
-        """设定窗口唯一提交入口，保存设定后绑定原对话发送 LLM 请求。"""
-        storage_error = getattr(self.chat_manager, "storage_error", None)
-        if isinstance(storage_error, str) and storage_error:
-            QMessageBox.warning(self, "保存失败", storage_error)
-            dialog.commit_btn.setEnabled(True)
-            return
-        if self._generation_context is not None or getattr(self, "_audio_fill", None) is not None:
-            dialog.commit_btn.setEnabled(True)
-            return
-        old_meta = copy.deepcopy(chat.meta.theater)
-        old_start = chat.start_message
-        chat.update_theater_meta(data)
-        if not self._save_chat():
-            chat.meta.theater = old_meta
-            chat.start_message = old_start
-            dialog.commit_btn.setEnabled(True)
-            return
-        self._generation_context = {
-            "chat": chat, "indices": list(indices), "sakiko_state": self.sakiko_state,
-            "audio": self.can_generate_audio_for_current_chat,
-            "auto_audio": dialog.auto_synthesize_audio.isChecked(),
-        }
+        def service_factory():
+            """提交时在主线程读取模型设置，按需读取内置连接。"""
+            try:
+                key = __import__("live2d_1").get_live2d() if d_sakiko_config.use_default_deepseek_api.value else ""
+            except ImportError:
+                key = ""
+            return GenerationService.from_settings(d_sakiko_config, str(key or ""))
+
+        opening = AssetCatalog().opening_background()
+        background = opening.name if opening else ""
+        music = d_sakiko_config.multi_char_background_music_path.value
+        dialog = GenerationDialog(self, self.theater_cast(self.current_chat), background=background,
+                                  music=Path(music).name if music else None, service_factory=service_factory,
+                                  audio_default=d_sakiko_config.theater_auto_voice.value,
+                                  save_audio_preference=lambda enabled: d_sakiko_config.set(
+                                      d_sakiko_config.theater_auto_voice, enabled),
+                                  manager=self.chat_manager, archive=Path("../reference_audio/all_conversation.json").resolve())
+        self._generation_context = dialog
         self.set_playback_block("generation", True)
-        self.generate_btn.setEnabled(False)
-        temporary_input = copy.deepcopy(data)
-        # 这里必须用原始角色名判断，不能用 two_char_names（可能带“黑祥/白祥”后缀）。
-        char_0_name = self.character_list[indices[0]].character_name
-        char_1_name = self.character_list[indices[1]].character_name
-        sakiko_suffix = "（此时祥子为黑祥）" if self.sakiko_state else "（此时祥子为白祥）"
-
-        if char_0_name == "祥子":
-            temporary_input["character_0"]["talk_style"] = (
-                temporary_input["character_0"]["talk_style"] + sakiko_suffix
-            )
-            self.audio_gen_module.sakiko_which_state = self.sakiko_state
-        elif char_1_name == "祥子":
-            temporary_input["character_1"]["talk_style"] = (
-                temporary_input["character_1"]["talk_style"] + sakiko_suffix
-            )
-            self.audio_gen_module.sakiko_which_state = self.sakiko_state
-
-        request = {
-            "char_index": indices,
-            "user_input": temporary_input,
-            "performance_models": {
-                str(slot.get("character_name")): slot.get("model_json_path")
-                for slot in self._build_active_slots_payload().get("slots", [])
-                if isinstance(slot, dict)
-            },
-        }
         try:
-            self.qt2dp_queue.put(request)
-        except (OSError, ValueError) as error:
-            self.generation_failed(f"请求未能发送，原剧本已保留：{error}")
-            dialog.commit_btn.setEnabled(True)
-            return
-        dialog.accept()
-
-    def generation_failed(self, message) -> None:
-        """生成或解析失败时释放入口，保留当前与原目标对话的全部消息。"""
-        self._generation_context = None
-        self.set_playback_block("generation", False)
-        self.generate_btn.setEnabled(True)
-        self.messages_box.setText(message)
-
-    def handle_response(self,response):
-        """验证整份生成结果后进入合成，失败时保留旧剧本并释放生成入口。"""
-        if self._generation_context is None:
-            return
-        if response=='error':
-            self.generation_failed("生成失败，原剧本已保留。")
-            return
-
-        parsed = self.robust_json_parse(response) if isinstance(response, str) else None
-        if isinstance(parsed, dict) and parsed.get("kind") == "llm-result":
-            from llm.types import LLMResult
-            result = LLMResult(**parsed["result"])
-            self._generation_context["llm_result"] = result
-            from chat.archive import legacy_turn
-            target = self._generation_context["chat"]
-            target.turns.append(legacy_turn())
-            target.record_model_response(result)
-            if not self._save_chat():
-                self.generation_failed("响应保留在内存中，保存成功后才能继续生成。")
-                return
-            response = result.text
-        self.original_response = self.robust_json_parse(response) if isinstance(response, str) else []
-        # self.display_timer.setSingleShot(True)
-        # self.display_timer.start(1000)
-        if (not isinstance(self.original_response, list) or not self.original_response
-                or any(not isinstance(turn, dict) or not isinstance(turn.get("speaker"), str)
-                       or not isinstance(turn.get("text"), str) or not turn["text"].strip()
-                       for turn in self.original_response)):
-            self.generation_failed("生成结果格式无效，原剧本已保留。")
-            return
-        self.char_0_talk_texts=[]
-        self.char_0_talk_emotions=[]
-        self.char_0_audio_path_list=[]
-        self.char_talk_texts_match_original_response_indices=[]
-        self.char_1_talk_texts=[]
-        self.char_1_talk_emotions=[]
-        self.char_1_audio_path_list=[]
-        idx_0, idx_1 = self._generation_context["indices"]
-        for i,turn in enumerate(self.original_response):
-            speaker_name_from_llm = turn.get('speaker', '').strip()  # 去除首尾空格
-            text = turn.get('text', '')
-            emotion = str(turn.get('emotion') or "happiness")
-
-            # === 【关键修改】使用智能匹配 ===
-            matched_idx = self.match_speaker_index(speaker_name_from_llm, [idx_0, idx_1])
-
-            if matched_idx == idx_0:
-                self.char_0_talk_texts.append(text)
-                self.char_0_talk_emotions.append(emotion)
-                self.char_talk_texts_match_original_response_indices.append('char_0')
-            elif matched_idx == idx_1:
-                self.char_1_talk_texts.append(text)
-                self.char_1_talk_emotions.append(emotion)
-                self.char_talk_texts_match_original_response_indices.append('char_1')
-            else:
-                # 两个都没匹配上（比如大模型突然输出了“旁白”或者幻觉出了第三个人）
-                self.char_talk_texts_match_original_response_indices.append('skipped')
-                logger.warning("无法识别说话人 '%s'，已跳过该句，内容：%s", speaker_name_from_llm, text)
-                self.generation_failed("生成结果含未知角色，原剧本已保留。")
-                return
-
-        self._generation_serial += 1
-        self.audio_gen_module.audio_language_choice="日英混合"
-
-        if not self._generation_context["audio"] or not self._generation_context["auto_audio"]:
-            self.char_0_audio_path_list = []
-            self.char_1_audio_path_list = []
-            self.messages_box.setText("缺少语音模型，跳过语音生成，直接展示文本"
-                                      if self._generation_context["auto_audio"]
-                                      else "已关闭自动合成音频，直接展示文本")
-            self.final_handle_response([])
-            return
-
-        self.handle_response_continue()
-
-    def handle_response_continue(self):
-        """使用提交时绑定的第一名角色合成，避免切换对话后角色串位。"""
-        context = self._generation_context
-        self.messages_box.setText(f"生成 {self.character_list[context['indices'][0]].character_name} 的语音..")
-        self.audio_gen_generate_audio_thread_0 = WaitUntilAudioGenModuleSynthesisComplete(
-            self.audio_gen_module,
-            self.char_0_talk_texts,
-            self.character_list[context["indices"][0]],
-            context["sakiko_state"],
-            self.audio_gen_module.audio_language_choice,
-            self.char_0_talk_emotions,
-            generation_options=theater_voice_options(self, self.character_list[context["indices"][0]]),
-        )
-        self.audio_gen_generate_audio_thread_0.synthesis_complete_signal.connect(self.handle_response_continue_1)
-        self.audio_gen_generate_audio_thread_0.synthesis_failed_signal.connect(self.generation_failed)
-        self.audio_gen_generate_audio_thread_0.start()
-
-    def handle_response_continue_1(self,char_0_audio_path_list):
-        """接收第一名角色音频并继续合成第二名角色。"""
-        self.char_0_audio_path_list=char_0_audio_path_list
-        self.handle_response_continue_2()
-
-    def handle_response_continue_2(self):
-        """使用提交时绑定的第二名角色完成语音合成。"""
-        context = self._generation_context
-        self.messages_box.setText(f"生成 {self.character_list[context['indices'][1]].character_name} 的语音..")
-        self.audio_gen_generate_audio_thread_1 = WaitUntilAudioGenModuleSynthesisComplete(
-            self.audio_gen_module,
-            self.char_1_talk_texts,
-            self.character_list[context["indices"][1]],
-            context["sakiko_state"],
-            self.audio_gen_module.audio_language_choice,
-            self.char_1_talk_emotions,
-            generation_options=theater_voice_options(self, self.character_list[context["indices"][1]]),
-        )
-        self.audio_gen_generate_audio_thread_1.synthesis_complete_signal.connect(self.final_handle_response)
-        self.audio_gen_generate_audio_thread_1.synthesis_failed_signal.connect(self.generation_failed)
-        self.audio_gen_generate_audio_thread_1.start()
-    def final_handle_response(self,char_1_audio_path_list=None):
-        """整份结果可用后一次替换原目标剧本；保存失败回滚，不污染其他对话。"""
-        context = self._generation_context
-        if context is None:
-            return
-        target = context["chat"]
-        if not any(chat is target for chat in self.chat_manager.chat_list):
-            self.generation_failed("原对话已删除，生成结果未写入其他对话。")
-            return
-        self.char_1_audio_path_list = char_1_audio_path_list or []
-        try:
-            playlist = self._build_playlist_queue(context["indices"])
-            messages = [self._message_from_turn_dict(turn) for turn in playlist]
-        except (ValueError, TypeError, KeyError) as error:
-            logger.warning("生成结果转换失败：%s", error)
-            self.generation_failed("生成结果无效，原剧本已保留。")
-            return
-        target.message_list = []
-        target.clear_message_list()
-        result = context.get("llm_result")
-        if result is not None:
-            target.record_model_response(result)
-        for message in messages:
-            target.add_message(message)
-            binding = getattr(message, "_archive_binding", None)
-            if binding:
-                timeline, identifier = binding
-                entry = next(item[2] for item in timeline.entries() if item[2]["id"] == identifier)
-                entry["spoken"]["language"] = "ja"
-        if not self._save_chat():
-            self.generation_failed("新剧本保留在内存中，保存成功后才能继续操作。")
-            return
-        self._generation_context = None
-        self.set_playback_block("generation", False)
-        self.messages_box.setText(f"对话生成完毕")
-        self.display_timer.setSingleShot(True)
-        self.display_timer.start(1000)
-        self.generate_btn.setEnabled(True)
-
-        # 已整份保存，不再通过舞台逐句回执追加消息。
-        self.pending_turn_uids.clear()
-        self.refresh_chat_list()
-        if self.current_chat is target:
-            self.playlist_queue = playlist
-            self.refresh_chat_display()
-            self.load_playback_script()
+            if dialog.exec_() == QDialog.Accepted and dialog.saved is not None:
+                self.switch_chat(dialog.saved.chat)
+        finally:
+            self.set_playback_block("generation", False)
+            self._generation_context = None
+            dialog.deleteLater()
 
     def display_this_turn_text(self,this_turn_elements):
         """分发舞台状态和预览回执，正式回放不再通过回执追加存档。"""
@@ -3214,24 +2805,18 @@ class ViewerGUI(QWidget):
             highlight.set_ranges(ranges, chat_id)
 
     def fill_missing_audio(self) -> None:
-        """确认缺失范围后逐句复用单句合成，已有音频不覆盖。"""
+        """确认全剧缺失范围后启动按角色分组的独立配音弹窗。"""
         if self.current_chat is None or not self.current_chat.message_list or not self.playback_available():
             return
-        from live2d_support.multi_char_resources import audio_span
+        from ui_small_theater.voice_batch import VoiceBatch
+        from ui_small_theater.voice_progress import VoiceDialog
+
         chat = self.current_chat
-        pending, existing, skipped = [], 0, 0
-        for message in chat.message_list:
-            if audio_span(message.audio_path or "", message.text).path:
-                existing += 1
-                continue
-            character = ViewerGUI._voice_character(self, message)
-            if message.muted or not message.text.strip() or character is None or not character.has_valid_voice_model():
-                skipped += 1
-            else:
-                pending.append(message)
-        summary = f"待补齐 {len(pending)} 句，已有音频 {existing} 句，跳过 {skipped} 句。"
-        if not pending:
-            QMessageBox.information(self, "补齐音频", summary + "\n没有可补齐的音频。")
+        task = VoiceBatch(self, chat)
+        summary = f"待补齐 {len(task.lines)} 句，已有音频 {task.existing} 句，跳过 {task.skipped} 句。"
+        if not task.lines:
+            skipped = task.details().partition("\n")[2]
+            QMessageBox.information(self, "补齐音频", summary + "\n没有可补齐的音频。\n" + skipped)
             return
         snapshot = [(message, message.as_dict()) for message in chat.message_list]
         box = QMessageBox(QMessageBox.Question, "补齐音频", summary +
@@ -3247,73 +2832,9 @@ class ViewerGUI(QWidget):
                 or any(old is not new or old.as_dict() != data
                        for (old, data), new in zip(snapshot, chat.message_list))):
             return
-        widgets = [self.fill_audio_btn, self.generate_btn, self.edit_script_btn,
-                   self.chat_manage_panel, self.chat_display, self.btn_settings]
-        if self.settings_dialog is not None:
-            widgets.append(self.settings_dialog)
-        task = {"chat": chat, "pending": pending, "success": 0, "failed": 0,
-                "skipped": skipped, "stop": False,
-                "widgets": [(widget, widget.isEnabled()) for widget in widgets]}
-        self._audio_fill = task
-        self.display_timer.stop()
-        self.set_playback_block("audio_fill", True)
-        for widget, _ in task["widgets"]:
-            widget.setEnabled(False)
-        self._advance_audio_fill(task)
-
-    def _advance_audio_fill(self, task) -> None:
-        """上一句线程退出后再启动下一句，整批期间保持播放占用。"""
-        if task is not self._audio_fill:
-            return
-        if not task["pending"] or task["stop"]:
-            self._finish_audio_fill(task)
-            return
-        message = task["pending"].pop(0)
-        task["thread_finished"] = False
-        index = next((i for i, item in enumerate(task["chat"].message_list) if item is message), -1)
-        try:
-            started = self.regenerate_audio(index,
-                lambda success, reason: self._record_audio_fill(task, success),
-                autoplay=False, batch_task=task)
-        except Exception:
-            logger.exception("启动补齐音频失败")
-            task["stop"] = True
-            started = False
-        if not started:
-            if self._audio_regeneration is not None:
-                self.finish_audio_regeneration(self._audio_regeneration, False, "未能启动音频合成。")
-            else:
-                task["failed"] += 1
-            self._finish_audio_fill(task)
-
-    def _audio_fill_thread_finished(self, task) -> None:
-        """保存失败弹框可能先收到线程退出；等待该句回填完成再继续。"""
-        if task is self._audio_fill:
-            task["thread_finished"] = True
-            if self._audio_regeneration is None:
-                self._advance_audio_fill(task)
-
-    def _record_audio_fill(self, task, success) -> None:
-        """只计数，下一句由线程 finished 信号调度。"""
-        if task is self._audio_fill:
-            task["success" if success else "failed"] += 1
-
-    def _finish_audio_fill(self, task) -> None:
-        """释放整批操作占用，重新装载已保存剧本并弹框汇总。"""
-        if task is not self._audio_fill:
-            return
-        self.refresh_chat_display()
-        self.load_playback_script(preserve_scene=True)
-        self._audio_fill = None
-        self.set_playback_block("audio_fill", False)
-        for widget, enabled in task["widgets"]:
-            widget.setEnabled(enabled)
-        title = "音频补齐已停止" if task["pending"] or task["stop"] else "音频补齐完成"
-        result = f"成功 {task['success']} 句，失败 {task['failed']} 句，跳过 {task['skipped']} 句。"
-        if task["pending"]:
-            result += f"\n剩余 {len(task['pending'])} 句未处理，可再次点击补齐音频。"
-        self.messages_box.setText(title)
-        QMessageBox.information(self, title, result)
+        self.voice_dialog = VoiceDialog(self, task)
+        self.voice_dialog.open()
+        task.start()
 
     def regenerate_audio(self, index: int, on_complete=None, *, autoplay=True, batch_task=None) -> bool:
         """捕获原聊天、消息及输入快照，合成回填不使用当前聊天下标。"""
@@ -3330,11 +2851,13 @@ class ViewerGUI(QWidget):
             self.message_queue.put("请等待当前播放结束")
             return False
         self.audio_gen_module.audio_language_choice = "日英混合"
-        if self.current_chat is None or not (0 <= index < len(self.current_chat.message_list)):
+        # 生成窗口关闭前，主控仍指向生成前的实例。配音必须写入刚提交的新实例。
+        chat = batch.chat if batch is not None else self.current_chat
+        if chat is None or not (0 <= index < len(chat.message_list)):
             return False
 
-        message = self.current_chat.message_list[index]
-        if not message.character_name:
+        message = chat.message_list[index]
+        if not (message.speaker_id or message.character_name):
             QMessageBox.information(dialog_parent, "无法合成", "这句台词未选择语音角色，无法生成音频。")
             return False
         voice_character = ViewerGUI._voice_character(self, message)
@@ -3349,7 +2872,7 @@ class ViewerGUI(QWidget):
             if hasattr(message.emotion, "as_string")
             else str(message.emotion or "happiness")
         )
-        self._audio_regeneration = (self.current_chat, message, message.text, message.audio_path, object())
+        self._audio_regeneration = (chat, message, message.text, message.audio_path, object())
         self.set_playback_block("audio", True)
         self.regenerate_character = voice_character
         self.regenerate_audio_continue()
@@ -3357,11 +2880,12 @@ class ViewerGUI(QWidget):
 
     def regenerate_audio_continue(self):
         """启动已捕获消息的语音合成，并固定本次回填上下文。"""
+        batch = getattr(self, "_audio_fill", None)
         self.generate_thread = WaitUntilAudioGenModuleSynthesisComplete(
             self.audio_gen_module,
             [self.regenerate_text],
             self.regenerate_character,
-            self.sakiko_state,
+            batch.chat.get_character_form() == "black" if batch is not None else self.sakiko_state,
             self.audio_gen_module.audio_language_choice,
             [self.regenerate_emotion],
             generation_options=theater_voice_options(self, self.regenerate_character),
@@ -3373,9 +2897,8 @@ class ViewerGUI(QWidget):
         self.generate_thread.synthesis_failed_signal.connect(
             lambda reason, target=context: self.finish_audio_regeneration(target, False, reason)
         )
-        batch = getattr(self, "_audio_fill", None)
         if batch is not None:
-            self.generate_thread.finished.connect(lambda target=batch: self._audio_fill_thread_finished(target))
+            self.generate_thread.finished.connect(batch.thread_finished)
         self.generate_thread.start()
 
     def finish_audio_regeneration(self, context, success, reason, *, stop_batch=False):
@@ -3385,15 +2908,15 @@ class ViewerGUI(QWidget):
         callback = getattr(self, "_audio_regeneration_callback", None)
         self._audio_regeneration = None
         self._audio_regeneration_callback = None
-        if stop_batch and getattr(self, "_audio_fill", None) is not None:
-            self._audio_fill["stop"] = True
+        batch = getattr(self, "_audio_fill", None)
+        if stop_batch and batch is not None:
+            batch.save_failed = True
+            batch.stopping = True
         self.set_playback_block("audio", False)
-        self.message_queue.put(reason)
+        if batch is None:
+            self.message_queue.put(reason)
         if callback is not None:
             callback(success, reason)
-        batch = getattr(self, "_audio_fill", None)
-        if batch is not None and batch.get("thread_finished"):
-            QTimer.singleShot(0, lambda target=batch: self._advance_audio_fill(target))
 
     def replace_audio_path(self, audio_path, context=None):
         """只替换有效原消息，持久保存新音频并校验全部角色轨道。"""
@@ -3454,6 +2977,10 @@ class ViewerGUI(QWidget):
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """关闭前保存，失败时允许重试、放弃或继续留在程序中。"""
+        if getattr(self, "_generation_context", None):
+            self._generation_context.raise_()
+            event.ignore()
+            return
         if getattr(self, "_audio_fill", None) is not None:
             QMessageBox.information(self, "正在补齐音频", "请等待音频补齐完成后再退出。")
             event.ignore()
@@ -3469,112 +2996,11 @@ class ViewerGUI(QWidget):
             return
         self.to_live2d_change_character_queue.put('EXIT')
         self.audio_gen_module.shutdown_worker()
-        self.dp2qt_queue.put('EXIT')
         self.message_queue.put('EXIT')
-        self.qt2dp_queue.put('EXIT')
         event.accept()
-
-    def match_speaker_index(self, llm_name, candidate_indices):
-        """
-        智能匹配说话人。
-        :param llm_name: 大模型输出的名字 (如 "愛音", "Role: 素世")
-        :param candidate_indices: 当前场上的角色索引列表 [0, 1]
-        :return: 匹配到的角色索引，如果都没匹配上返回 None
-        """
-        if not llm_name:
-            return None
-
-        best_match_idx = None
-        max_score = 0
-
-        # 转换为集合，方便做交集运算
-        llm_name_set = set(llm_name)
-
-        for idx in candidate_indices:
-            local_name = self.character_list[idx].character_name
-            local_name_set = set(local_name)
-
-            # --- 策略 A: 完全相等 (得分最高) ---
-            if llm_name == local_name:
-                return idx
-
-            # --- 策略 B: 包含关系 (得分次高) ---
-            # 应对 "Role: 爱音" 或 "爱音(高兴)" 这种情况
-            if local_name in llm_name:
-                return idx
-
-            # --- 策略 C: 字符交集 (解决繁体/错别字的关键) ---
-            # 计算两个名字里有多少个字是相同的
-            common_chars = llm_name_set & local_name_set
-            score = len(common_chars)
-
-            # 如果有重合的字，并且比之前的匹配度更高
-            if score > 0 and score > max_score:
-                max_score = score
-                best_match_idx = idx
-
-        # 这里可以加个阈值，比如至少重合1个字
-        return best_match_idx
-
-    def robust_json_parse(self,llm_output):
-        """
-        提高鲁棒性，防止大模型回传的 JSON 胡言乱语
-        """
-        #去掉可能会导致解析失败的特殊控制字符
-        llm_output = llm_output.strip()
-        #print(llm_output)
-
-        # === 策略 A：直接尝试解析 ===
-        try:
-            return json.loads(llm_output)
-        except json.JSONDecodeError:
-            pass
-
-        # === 策略 B：正则提取 (解决"外部多了字"的问题) ===
-        # 寻找最外层的 [] 或 {}
-        # re.DOTALL 让 . 也能匹配换行符
-        match = re.search(r'(\[.*\]|\{.*\})', llm_output, re.DOTALL)
-
-        json_str = ""
-        if match:
-            json_str = match.group(1)
-        else:
-            # 如果连括号都找不到，那真的没救了
-            logger.warning("未在输出中找到 JSON 结构，重新生成一遍。")
-            return []
-
-        # === 策略 C：再次尝试标准解析 (针对提取后的字符串) ===
-        try:
-            return json.loads(json_str)
-        except json.JSONDecodeError:
-            pass  # 还是失败？可能是用了单引号
-
-        # === 策略 D：AST 评估 (解决"单引号"或"Python风格字典"问题) ===
-        # 大模型经常把 JSON 写成 Python 字典（比如用 ' 而不是 "）
-        # ast.literal_eval 可以安全地把 Python 格式的字符串转成对象
-        try:
-            return ast.literal_eval(json_str)
-        except (ValueError, SyntaxError):
-            pass
-
-        # === 策略 E：手动修补常见错误 (简单的漏逗号) ===
-        # 这是一个比较暴力的修补：如果在 } 和 { 之间少了逗号，强行加一个
-        try:
-            # 把 "} {" 替换成 "}, {"
-            fixed_str = re.sub(r'\}\s*\{', '}, {', json_str)
-            return json.loads(fixed_str)
-        except:
-            pass
-
-        logger.debug("解析彻底失败，原始内容：\n%s", llm_output)
-        return []  # 返回空列表作为兜底
-
-
-
 
 if __name__ == "__main__":
     import multiprocessing as mp
-    from dp_local_multi_char import DSLocalAndVoiceGen
     from audio_generator import AudioGenerate
     from multi_char_live2d_module import run_live2d_process
 
@@ -3596,7 +3022,6 @@ if __name__ == "__main__":
 
     get_char_attr = character.GetCharacterAttributes()
 
-    dp_module = DSLocalAndVoiceGen(get_char_attr.character_class_list)
     audio_gen = AudioGenerate()
     audio_gen.if_small_theater_mode = True
 
@@ -3604,9 +3029,7 @@ if __name__ == "__main__":
     # 重要：不要在启动 Live2D 子进程时传入 get_char_attr.character_class_list 这种大对象，
     # 以避免 Windows 进程启动参数大小限制（约 8-16KB）导致的失败。
     change_char_queue = ctx.Queue()
-    qt2dp_queue = ctx.Queue()
     message_queue = ctx.Queue()
-    dp2qt_queue = ctx.Queue()
     to_live2d_module_queue = ctx.Queue()
     tell_qt_this_turn_finish_queue = ctx.Queue()
     playback_idle_value = ctx.Value("b", True)
@@ -3621,19 +3044,12 @@ if __name__ == "__main__":
         name="Live2DProcess",
     )
 
-    dp_thread = threading.Thread(
-        target=dp_module.text_generator,
-        args=(dp2qt_queue, qt2dp_queue, message_queue),
-        daemon=True,
-    )
     app = QApplication(sys.argv)
     app.setWindowIcon(application_icon())
 
     window = ViewerGUI(
         get_char_attr.character_class_list,
-        qt2dp_queue,
         message_queue,
-        dp2qt_queue,
         audio_gen,
         to_live2d_module_queue,
         change_char_queue,
@@ -3666,7 +3082,6 @@ if __name__ == "__main__":
 
     stage_monitor.timeout.connect(check_stage_process)
     stage_monitor.start(1000)
-    dp_thread.start()
     window.show()
     app.exec_()
 
@@ -3679,12 +3094,6 @@ if __name__ == "__main__":
         tell_qt_this_turn_finish_queue.put("EXIT", block=False)
     except Exception:
         pass
-    try:
-        qt2dp_queue.put("EXIT", block=False)
-    except Exception:
-        pass
-
-    dp_thread.join()
     try:
         audio_gen.shutdown_worker()
     except Exception:

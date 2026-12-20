@@ -93,9 +93,8 @@ def test_numeric_card_saves_and_tracks_configuration(monkeypatch, qapp):
 
 @pytest.mark.parametrize('provider_mode', ['default', 'custom', 'standard', 'standard_base'])
 def test_theater_all_provider_branches_use_independent_timeout(monkeypatch, provider_mode):
-    from queue import Queue
-    import litellm
-    import dp_local_multi_char as module
+    """新生成服务在四种配置下均使用小剧场独立超时。"""
+    from theater_generation.service import GenerationService
     cfg = config()
     cfg.use_default_deepseek_api.value = provider_mode == 'default'
     cfg.enable_custom_llm_api_provider = SimpleNamespace(value=provider_mode == 'custom')
@@ -106,23 +105,5 @@ def test_theater_all_provider_branches_use_independent_timeout(monkeypatch, prov
         'llm_api_base_url': {'openai': 'https://invalid.test/v1'} if provider_mode == 'standard_base' else {},
     }.items():
         setattr(cfg, name, SimpleNamespace(value=value))
-    cfg.reload_from_disk = Mock()
-    monkeypatch.setattr(module, 'd_sakiko_config', cfg)
-    monkeypatch.setattr(module.time, 'sleep', lambda _: None)
-    captured = []
-
-    def completion(request, connection, cancel=None):
-        captured.append({'timeout': connection.timeout})
-        raise SystemExit('request captured without network')
-
-    monkeypatch.setattr('llm.client.generate', completion)
-    subject = module.DSLocalAndVoiceGen.__new__(module.DSLocalAndVoiceGen)
-    subject.model = 'test-key'
-    subject.base_prompt = 'test'
-    subject.character_list = [SimpleNamespace(character_name=name, character_description='test') for name in ['甲', '乙']]
-    commands = Queue()
-    commands.put({'char_index': [0, 1], 'user_input': {}})
-    with pytest.raises(SystemExit, match='request captured'):
-        subject.text_generator(Queue(), commands, Queue())
-    assert captured[0]['timeout'] == 137
-    cfg.reload_from_disk.assert_called_once()
+    service = GenerationService.from_settings(cfg, "test-key")
+    assert service.config.timeout == 137
