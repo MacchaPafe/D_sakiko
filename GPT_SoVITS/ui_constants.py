@@ -121,398 +121,465 @@ dialogWindowDefaultCss = f'''
         }}
         '''
 
+# 每位角色都维护日文称呼，即使与显示名相同。剧本按子串匹配，日文全名含简称时无需重复列出。
 char_info_json={
   "香澄": {
+    "jp_aliases": ["香澄"],
     "theme_color": "#FF5522",
     "bestdori_index": 1,
     "romaji": "kasumi",
     "full_name": "户山香澄（戸山香澄-Poppin'Party）"
   },
   "多惠": {
+    "jp_aliases": ["たえ"],
     "theme_color": "#0077DD",
     "bestdori_index": 2,
     "romaji": "tae",
     "full_name": "花园多惠（花園たえ-Poppin'Party）"
   },
   "里美": {
+    "jp_aliases": ["りみ"],
     "theme_color": "#FF55BB",
     "bestdori_index": 3,
     "romaji": "rimi",
     "full_name": "牛込里美（牛込りみ-Poppin'Party）"
   },
   "沙绫": {
+    "jp_aliases": ["沙綾"],
     "theme_color": "#FFA30F",
     "bestdori_index": 4,
     "romaji": "saaya",
     "full_name": "山吹沙绫（山吹沙綾-Poppin'Party）"
   },
   "有咲": {
+    "jp_aliases": ["有咲"],
     "theme_color": "#AA66DD",
     "bestdori_index": 5,
     "romaji": "arisa",
     "full_name": "市谷有咲（市ヶ谷有咲-Poppin'Party）"
   },
   "美竹兰": {
+    "jp_aliases": ["蘭"],
     "theme_color": "#EE0022",
     "bestdori_index": 6,
     "romaji": "ran",
     "full_name": "美竹兰（美竹蘭-Afterglow）"
   },
   "摩卡": {
+    "jp_aliases": ["モカ"],
     "theme_color": "#00CCAA",
     "bestdori_index": 7,
     "romaji": "moca",
     "full_name": "青叶摩卡（青葉モカ-Afterglow）"
   },
   "绯玛丽": {
+    "jp_aliases": ["ひまり"],
     "theme_color": "#FF9999",
     "bestdori_index": 8,
     "romaji": "himari",
     "full_name": "上原绯玛丽（上原ひまり-Afterglow）"
   },
   "巴": {
+    "jp_aliases": ["巴"],
     "theme_color": "#BB0033",
     "bestdori_index": 9,
     "romaji": "tomoe",
     "full_name": "宇田川巴（宇田川巴-Afterglow）"
   },
   "羽泽鸫": {
+    "jp_aliases": ["つぐみ"],
     "theme_color": "#FFEE88",
     "bestdori_index": 10,
     "romaji": "tsugumi",
     "full_name": "羽泽鸫（羽沢つぐみ-Afterglow）"
   },
   "弦卷心": {
+    "jp_aliases": ["こころ"],
     "theme_color": "#FFEE22",
     "bestdori_index": 11,
     "romaji": "kokoro",
     "full_name": "弦卷心（弦巻こころ-Hello, Happy World!）"
   },
   "濑田薰": {
+    "jp_aliases": ["薫"],
     "theme_color": "#AA33CC",
     "bestdori_index": 12,
     "romaji": "kaoru",
     "full_name": "濑田薰（瀬田薫-Hello, Happy World!）"
   },
   "育美": {
+    "jp_aliases": ["はぐみ"],
     "theme_color": "#FF9922",
     "bestdori_index": 13,
     "romaji": "hagumi",
     "full_name": "北泽育美（北沢はぐみ-Hello, Happy World!）"
   },
   "花音": {
+    "jp_aliases": ["花音"],
     "theme_color": "#44DDFF",
     "bestdori_index": 14,
     "romaji": "kanon",
     "full_name": "松原花音（松原花音-Hello, Happy World!）"
   },
   "美咲": {
+    "jp_aliases": ["美咲"],
     "theme_color": "#006699",
     "bestdori_index": 15,
     "romaji": "misaki",
     "full_name": "奥泽美咲（奥沢美咲-Hello, Happy World!）"
   },
   "丸山彩": {
+    "jp_aliases": ["彩"],
     "theme_color": "#FF88BB",
     "bestdori_index": 16,
     "romaji": "aya",
     "full_name": "丸山彩（丸山彩-Pastel*Palettes）"
   },
   "日菜": {
+    "jp_aliases": ["日菜"],
     "theme_color": "#55DDEE",
     "bestdori_index": 17,
     "romaji": "hina",
     "full_name": "冰川日菜（氷川日菜-Pastel*Palettes）"
   },
   "千圣": {
+    "jp_aliases": ["千聖"],
     "theme_color": "#FFEEAA",
     "bestdori_index": 18,
     "romaji": "chisato",
     "full_name": "白鹭千圣（白鷺千聖-Pastel*Palettes）"
   },
   "麻弥": {
+    "jp_aliases": ["麻弥"],
     "theme_color": "#99DD88",
     "bestdori_index": 19,
     "romaji": "mami",
     "full_name": "大和麻弥（大和麻弥-Pastel*Palettes）"
   },
   "伊芙": {
+    "jp_aliases": ["イヴ"],
     "theme_color": "#DDBBFF",
     "bestdori_index": 20,
     "romaji": "eve",
     "full_name": "若宫伊芙（若宮イヴ-Pastel*Palettes）"
   },
   "友希那": {
+    "jp_aliases": ["友希那"],
     "theme_color": "#881188",
     "bestdori_index": 21,
     "romaji": "yukina",
     "full_name": "凑友希那（湊友希那-Roselia）"
   },
   "纱夜": {
+    "jp_aliases": ["紗夜"],
     "theme_color": "#00AABB",
     "bestdori_index": 22,
     "romaji": "sayo",
     "full_name": "冰川纱夜（氷川紗夜-Roselia）"
   },
   "莉莎": {
+    "jp_aliases": ["リサ"],
     "theme_color": "#DD2200",
     "bestdori_index": 23,
     "romaji": "lisa",
     "full_name": "今井莉莎（今井リサ-Roselia）"
   },
   "亚子": {
+    "jp_aliases": ["あこ"],
     "theme_color": "#DD0088",
     "bestdori_index": 24,
     "romaji": "ako",
     "full_name": "宇田川亚子（宇田川あこ-Roselia）"
   },
   "燐子": {
+    "jp_aliases": ["燐子"],
     "theme_color": "#BBBBBB",
     "bestdori_index": 25,
     "romaji": "rinko",
     "full_name": "白金燐子（白金燐子-Roselia）"
   },
   "真白": {
+    "jp_aliases": ["ましろ"],
     "theme_color": "#6677CC",
     "bestdori_index": 26,
     "romaji": "mashiro",
     "full_name": "仓田真白（倉田ましろ-Morfonica）"
   },
   "透子": {
+    "jp_aliases": ["透子"],
     "theme_color": "#EE6666",
     "bestdori_index": 27,
     "romaji": "toko",
     "full_name": "桐谷透子（桐ヶ谷透子-Morfonica）"
   },
   "七深": {
+    "jp_aliases": ["七深"],
     "theme_color": "#EE7744",
     "bestdori_index": 28,
     "romaji": "nanami",
     "full_name": "广町七深（広町七深-Morfonica）"
   },
   "筑紫": {
+    "jp_aliases": ["つくし"],
     "theme_color": "#EE7788",
     "bestdori_index": 29,
     "romaji": "tsukushi",
     "full_name": "二叶筑紫（二葉つくし-Morfonica）"
   },
   "瑠唯": {
+    "jp_aliases": ["瑠唯"],
     "theme_color": "#669988",
     "bestdori_index": 30,
     "romaji": "rui",
     "full_name": "八潮瑠唯（八潮瑠唯-Morfonica）"
   },
   "layer": {
+    "jp_aliases": ["レイヤ", "和奏レイ"],
     "theme_color": "#CC0000",
     "bestdori_index": 31,
     "romaji": "layer",
     "full_name": "和奏瑞依（layer-Raise A Suilen）"
   },
   "六花": {
+    "jp_aliases": ["六花", "ロック", "lock"],
     "theme_color": "#AAEE22",
     "bestdori_index": 32,
     "romaji": "lock",
     "full_name": "朝日六花（lock-Raise A Suilen）"
   },
   "msk": {
+    "jp_aliases": ["マスキング", "ますき", "masking"],
     "theme_color": "#EEBB44",
     "bestdori_index": 33,
     "romaji": "masking",
     "full_name": "佐藤益木（masking-Raise A Suilen）"
   },
   "pareo": {
+    "jp_aliases": ["パレオ", "令王那"],
     "theme_color": "#FF99BB",
     "bestdori_index": 34,
     "romaji": "pareo",
     "full_name": "鳰原令王那（pareo-Raise A Suilen）"
   },
   "chu2": {
+    "jp_aliases": ["チュチュ", "知由", "chu²"],
     "theme_color": "#00BBFF",
     "bestdori_index": 35,
     "romaji": "chuchu",
     "full_name": "珠手知由（chu²-Raise A Suilen）"
   },
   "灯": {
+    "jp_aliases": ["燈"],
     "theme_color": "#77BBDD",
     "bestdori_index": 36,
     "romaji": "tomori",
     "full_name": "高松灯（高松燈-MyGO!!!!!）"
   },
   "爱音": {
+    "jp_aliases": ["愛音"],
     "theme_color": "#FF8899",
     "bestdori_index": 37,
     "romaji": "anon",
     "full_name": "千早爱音（千早愛音-MyGO!!!!!）"
   },
   "乐奈": {
+    "jp_aliases": ["楽奈"],
     "theme_color": "#77DD77",
     "bestdori_index": 38,
     "romaji": "rana",
     "full_name": "要乐奈（要楽奈-MyGO!!!!!）"
   },
   "素世": {
+    "jp_aliases": ["そよ"],
     "theme_color": "#FFDD88",
     "bestdori_index": 39,
     "romaji": "soyo",
     "full_name": "长崎素世（長崎そよ-MyGO!!!!!）"
   },
   "立希": {
+    "jp_aliases": ["立希"],
     "theme_color": "#7777AA",
     "bestdori_index": 40,
     "romaji": "taki",
     "full_name": "椎名立希（椎名立希-MyGO!!!!!）"
   },
   "初华": {
+    "jp_aliases": ["初華"],
     "theme_color": "#BB9955",
     "bestdori_index": 337,
     "romaji": "uika",
     "full_name": "三角初华（三角初華-Ave Mujica）"
   },
   "若叶睦": {
+    "jp_aliases": ["睦"],
     "theme_color": "#779977",
     "bestdori_index": 338,
     "romaji": "mutsumi",
     "full_name": "若叶睦（若葉睦-Ave Mujica）"
   },
   "海铃": {
+    "jp_aliases": ["海鈴"],
     "theme_color": "#335566",
     "bestdori_index": 339,
     "romaji": "umiri",
     "full_name": "八幡海铃（八幡海鈴-Ave Mujica）"
   },
   "喵梦": {
+    "jp_aliases": ["にゃむ"],
     "theme_color": "#AA4477",
     "bestdori_index": 340,
     "romaji": "nyamu",
     "full_name": "祐天寺喵梦（祐天寺にゃむ-Ave Mujica）"
   },
   "祥子": {
+    "jp_aliases": ["祥子"],
     "theme_color": "#7799CC",
     "bestdori_index": 341,
     "romaji": "sakiko",
     "full_name": "丰川祥子（豊川祥子-Ave Mujica）"
   },
   "阿拉蕾": {
+    "jp_aliases": ["あられ"],
     "theme_color": "#FFEE55",
     "bestdori_index": None,
     "romaji": "arale",
     "full_name": "仲町阿拉蕾（仲町あられ-夢限大MewType）"
   },
   "野乃花": {
+    "jp_aliases": ["ののか"],
     "theme_color": "#FFBBCC",
     "bestdori_index": None,
     "romaji": "nonoka",
     "full_name": "宫永野乃花（宮永ののか-夢限大MewType）"
   },
   "律": {
+    "jp_aliases": ["律"],
     "theme_color": "#4477CC",
     "bestdori_index": None,
     "romaji": "ritsu",
     "full_name": "峰月律（峰月律-夢限大MewType）"
   },
   "都子": {
+    "jp_aliases": ["都子"],
     "theme_color": "#9977CC",
     "bestdori_index": None,
     "romaji": "miyako",
     "full_name": "藤都子（藤都子-夢限大MewType）"
   },
   "由乃": {
+    "jp_aliases": ["ユノ"],
     "theme_color": "#EE5577",
     "bestdori_index": None,
     "romaji": "yuno",
     "full_name": "千石由乃（千石ユノ-夢限大MewType）"
   },
   "萤": {
+    "jp_aliases": ["蛍"],
     "theme_color": "#99FF99",
     "bestdori_index": None,
     "romaji": "hotaru",
     "full_name": "汐见萤（汐見蛍-millsage）"
   },
   "枣": {
+    "jp_aliases": ["なつめ"],
     "theme_color": "#FF4444",
     "bestdori_index": None,
     "romaji": "natsume",
     "full_name": "伊泽枣（伊沢なつめ-millsage）"
   },
   "凪": {
+    "jp_aliases": ["凪"],
     "theme_color": "#5555FF",
     "bestdori_index": None,
     "romaji": "nagi",
     "full_name": "琴平凪（琴平凪-millsage）"
   },
   "茉幌": {
+    "jp_aliases": ["まほろ"],
     "theme_color": "#77FFFF",
     "bestdori_index": None,
     "romaji": "mahoro",
     "full_name": "滨崎茉幌（浜崎まほろ-millsage）"
   },
   "朋花": {
+    "jp_aliases": ["朋花"],
     "theme_color": "#EE99EE",
     "bestdori_index": None,
     "romaji": "houka",
     "full_name": "和泉朋花（和泉朋花-millsage）"
   },
   "蕾叶": {
+    "jp_aliases": ["蕾叶"],
     "theme_color": "#FF7700",
     "bestdori_index": None,
     "romaji": "raika",
     "full_name": "须贺蕾叶（須賀蕾叶-一家Dumb Rock!）"
   },
   "心玖": {
+    "jp_aliases": ["心玖"],
     "theme_color": "#22CCFF",
     "bestdori_index": None,
     "romaji": "miku",
     "full_name": "马桥心玖（馬橋心玖-一家Dumb Rock!）"
   },
   "蓬咲": {
+    "jp_aliases": ["蓬咲"],
     "theme_color": "#448888",
     "bestdori_index": None,
     "romaji": "yomogi",
     "full_name": "矢仓蓬咲（矢倉蓬咲-一家Dumb Rock!）"
   },
   "千樱梨": {
+    "jp_aliases": ["ちえり"],
     "theme_color": "#FF55AA",
     "bestdori_index": None,
     "romaji": "chieri",
     "full_name": "梅里千樱梨（梅里ちえり-一家Dumb Rock!）"
   },
   "宁月": {
+    "jp_aliases": ["寧月"],
     "theme_color": "#9999FF",
     "bestdori_index": None,
     "romaji": "shizuku",
     "full_name": "四宫宁月（四宮寧月-一家Dumb Rock!）"
   },
   "Mortis": {
+    "jp_aliases": ["モーティス"],
     "theme_color": "#779977",
     "bestdori_index": None,
     "romaji": "mortis",
     "full_name": "Mortis（モーティス）"
   },
   "真奈": {
+    "jp_aliases": ["真奈"],
     "theme_color": "#C47143",
     "bestdori_index": None,
     "romaji": "mana",
     "full_name": "真奈（真奈）"
   },
   "薇欧拉": {
+    "jp_aliases": ["ビオラ"],
     "theme_color": "#7FECCC",
     "bestdori_index": None,
     "romaji": "viola",
     "full_name": "薇欧拉（ビオラ）"
   },
   "Bell": {
+    "jp_aliases": ["ベル"],
     "theme_color": "#F88F55",
     "bestdori_index": None,
     "romaji": "bell",
     "full_name": "Bell（ベル）"
   },
   "Popo": {
+    "jp_aliases": ["ポポ"],
     "theme_color": "#BCD6F8",
     "bestdori_index": None,
     "romaji": "popo",
     "full_name": "Popo（ポポ）"
   },
   "梦限大经纪人": {
+    "jp_aliases": ["マネージャー"],
     "theme_color": "#7799CC",
     "bestdori_index": None,
     "romaji": "yumemita_manager",

@@ -22,7 +22,7 @@ class AudioSpan:
 
 
 def audio_span(path: str, text: str) -> AudioSpan:
-    """读取真实音频时长；无声按原文字公式，失败保留缺失标志。"""
+    """优先使用音频时长；无可用音频时按原文每字符 156ms 加 780ms 基础阅读时间。"""
     if path:
         import soundfile as sf
         try:
@@ -31,7 +31,7 @@ def audio_span(path: str, text: str) -> AudioSpan:
                 return AudioSpan(round(info.frames * 1000 / info.samplerate), path)
         except (OSError, RuntimeError):
             pass
-    return AudioSpan(120 * len(text) + 600, missing=bool(path))
+    return AudioSpan(156 * len(text) + 780, missing=bool(path))
 
 
 def initial_message_timeline(message, names, resources, palette) -> dict:

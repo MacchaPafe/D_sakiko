@@ -160,7 +160,7 @@ def test_background_rejects_link_to_external_file(tmp_path):
 
 
 def test_normal_gap_is_separate_and_preserves_actor_buffer():
-    """20 字无声台词完整播放 2500ms，之后上下场 300ms 再稳定 200ms。"""
+    """20 字无声台词完整播放 3900ms，之后上下场 300ms 再稳定 200ms。"""
     timing = SceneTiming.from_scene({"visible_characters": ["A"]})
     assert timing.duration_ms == 500
     assert timing.change_at_ms == 0
@@ -171,7 +171,7 @@ def test_normal_gap_is_separate_and_preserves_actor_buffer():
     assert timing.black_opacity(100) == 0
     assert not timing.finished(499)
     assert timing.finished(500)
-    assert audio_span("", "字" * 20).duration_ms + timing.duration_ms == 3500
+    assert audio_span("", "字" * 20).duration_ms + timing.duration_ms == 4400
 
 
 def test_black_gap_uses_one_clock_and_changes_only_under_black():
@@ -189,7 +189,7 @@ def test_black_gap_uses_one_clock_and_changes_only_under_black():
     assert timing.actors_progress(900) == 1
     assert not timing.finished(1999)
     assert timing.finished(2000)
-    assert audio_span("", "字" * 20).duration_ms + timing.duration_ms == 5000
+    assert audio_span("", "字" * 20).duration_ms + timing.duration_ms == 5900
 
 
 @pytest.mark.parametrize("total", [1, 500, 501, 502, 1000, 2000, 4000, 5000])

@@ -8,7 +8,7 @@ from copy import deepcopy
 from pathlib import Path
 
 from deepseek_models import DEEPSEEK_FLASH_MODEL, normalize_official_deepseek_model
-from llm_request_settings import MAX_REQUEST_TIMEOUT, normalize_request_timeout
+from llm_request_settings import DEFAULT_THEATER_REQUEST_TIMEOUT, MAX_REQUEST_TIMEOUT, normalize_request_timeout
 
 from PyQt5.QtCore import QLockFile
 from PyQt5.QtGui import QColor
@@ -133,7 +133,8 @@ class DSakikoConfig(QConfig):
     llm_request_timeout_seconds = ConfigItem(
         "llm_setting", "llm_request_timeout_seconds", 30, RequestTimeoutValidator(30))
     theater_request_timeout_seconds = ConfigItem(
-        "llm_setting", "theater_request_timeout_seconds", 100, RequestTimeoutValidator(100))
+        "llm_setting", "theater_request_timeout_seconds", DEFAULT_THEATER_REQUEST_TIMEOUT,
+        RequestTimeoutValidator(DEFAULT_THEATER_REQUEST_TIMEOUT))
     # 是否启用实验性的滚动上下文压缩；关闭时使用传统滑动窗口
     enable_rolling_summary = OptionsConfigItem(
         "llm_setting",

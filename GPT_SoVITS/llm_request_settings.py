@@ -1,6 +1,7 @@
 """对话请求超时配置；秒数只作用于单次大模型请求。"""
 
 MAX_REQUEST_TIMEOUT = 86400
+DEFAULT_THEATER_REQUEST_TIMEOUT = 180
 
 
 def normalize_request_timeout(value, default=30):
@@ -13,7 +14,7 @@ def normalize_request_timeout(value, default=30):
 def request_timeout(config, *, theater=False):
     """按调用模式选择超时，兼容缺少新字段的配置快照。"""
     if theater:
-        name, default = "theater_request_timeout_seconds", 100
+        name, default = "theater_request_timeout_seconds", DEFAULT_THEATER_REQUEST_TIMEOUT
     else:
         name, default = "llm_request_timeout_seconds", 30
     item = getattr(config, name, None)

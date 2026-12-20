@@ -720,7 +720,7 @@ def test_text_save_is_independent_of_timeline_discard(editor, monkeypatch):
     from PyQt5.QtWidgets import QMessageBox
     question = Mock(return_value=QMessageBox.No)
     monkeypatch.setattr(QMessageBox, "question", question)
-    event = {"at_ms": 800, "resource": {"file_name": "missing"}}
+    event = {"at_ms": 1000, "resource": {"file_name": "missing"}}
     editor.message.performance_timeline["characters"]["B"]["motions"].append(deepcopy(event))
     editor.draft["characters"]["B"]["motions"].append(event)
     readonly_parent = editor.text_button.parentWidget()
@@ -736,7 +736,7 @@ def test_text_save_is_independent_of_timeline_discard(editor, monkeypatch):
     editor.translation_input.setPlainText("新翻译")
     assert editor.save_text()
     question.assert_called_once()
-    assert editor.span.duration_ms == 720
+    assert editor.span.duration_ms == 936
     assert editor.draft["characters"]["B"]["motions"] == []
     assert editor.message.performance_timeline["characters"]["B"]["motions"] == []
     assert editor.text_button.text() == "编辑文本"

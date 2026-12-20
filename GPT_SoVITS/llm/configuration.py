@@ -1,6 +1,7 @@
 """把显式设置快照转换成连接，不读取全局 Qt 配置。"""
 from __future__ import annotations
 
+from llm_request_settings import request_timeout
 from .types import LLMConfig
 
 
@@ -12,8 +13,7 @@ def setting(settings: object, name: str, default: object = None) -> object:
 def resolve_config(settings: object, default_key: str = "", *, theater: bool = False) -> LLMConfig:
     """统一解析主对话和小剧场的模型连接，保持现有提供商优先级。"""
     from llm_model_utils import ensure_openai_compatible_model
-    timeout = float(setting(settings, "theater_request_timeout_seconds" if theater
-                            else "llm_request_timeout_seconds", 100 if theater else 30))
+    timeout = float(request_timeout(settings, theater=theater))
     if setting(settings, "use_default_deepseek_api", True):
         return LLMConfig("deepseek_up", "deepseek/deepseek-flash", default_key, timeout=timeout)
     if setting(settings, "enable_custom_llm_api_provider", False):

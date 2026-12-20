@@ -18,11 +18,16 @@ def config():
 
 
 def test_modes_and_old_configuration():
+    """验证小剧场与主对话分别使用自己的默认值，并优先采用用户设置。"""
+    from llm.configuration import resolve_config
+
     cfg = config()
     assert request_timeout(cfg) == 71
     assert request_timeout(cfg, theater=True) == 137
     assert request_timeout(object()) == 30
-    assert request_timeout(object(), theater=True) == 100
+    assert request_timeout(object(), theater=True) == 180
+    assert resolve_config(object(), theater=True).timeout == 180
+    assert resolve_config(cfg, theater=True).timeout == 137
 
 
 @pytest.mark.parametrize('value', [0, -1, True, '120', None, float('nan'), 86401])
