@@ -75,6 +75,27 @@ def test_main_generate_only_opens_dialog(gui, monkeypatch):
     assert gui._generation_context is None
 
 
+def test_main_views_saved_segment(gui, monkeypatch):
+    """主入口用保存结果的稳定 ID 定位，重新绑定实例并解除舞台占用。"""
+    from ui_small_theater import generation
+
+    gui.theater_cast = Mock()
+    gui.switch_chat = Mock()
+    gui._playback_highlight = Mock()
+    target = Chat(message_list=[Message.from_dict({"text": text}) for text in ("旧句", "新句", "后文")])
+    dialog = Mock()
+    dialog.exec_.return_value = generation.QDialog.Accepted
+    dialog.saved = SimpleNamespace(chat=target, new_message_ids=(target.message_list[1].id,))
+    monkeypatch.setattr(generation, "GenerationDialog", Mock(return_value=dialog))
+    ViewerGUI.start_generation(gui)
+    gui.switch_chat.assert_called_once_with(target, start_index=1)
+    assert gui._playback_highlight.index == 1
+    gui._playback_highlight.apply.assert_called_once_with(scroll=True)
+    assert [call.args for call in gui.set_playback_block.call_args_list] == [
+        ("generation", True), ("generation", False)]
+    assert gui._generation_context is None
+
+
 @pytest.mark.parametrize("valid_audio,save_ok", [(False, True), (True, False), (True, True)])
 def test_regeneration_callback_preserves_old_audio_on_failure(gui, tmp_path, valid_audio, save_ok):
     """重生成失败与写盘失败都释放编辑器锁，成功才替换并裁剪保存的编排。"""

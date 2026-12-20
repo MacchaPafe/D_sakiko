@@ -35,7 +35,10 @@ def editor_stylesheet(font_pixels, names):
     style = stylesheet.read_text(encoding="utf-8-sig").replace("@FONT_PX@", str(font_pixels))
     style = style.replace("@SMALL_PX@", str(round(font_pixels * 0.85)))
     style = _scale_padding(style, font_pixels)
-    for index, name in enumerate(names):
+    # QSS 固定声明两个槽位。单人或空镜开场也要填满占位符，否则 Qt 会丢弃部分规则，
+    # 而切句复用同一窗口，残缺的样式会一直保留到退出编排。
+    for index in range(2):
+        name = names[index] if index < len(names) else ""
         color = QColor(char_info_json.get(name, {}).get("theme_color", "#5A7FE7"))
         if not color.isValid():
             color = QColor("#5A7FE7")

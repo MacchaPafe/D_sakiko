@@ -72,6 +72,43 @@ def editor(app):
     app.processEvents()
 
 
+@pytest.mark.parametrize("cast", [[None, None], ["a", None], [None, "b"], ["a", "b"]])
+def test_editor_style_survives_switch_to_two_actors(app, cast):
+    """从不同出场人数进入编排，再切到双人句，场景卡和保存按钮应始终使用编排主题。"""
+    from multi_char_main import fluent_css
+    from ui_small_theater.multi_char_insert_dialog import MultiCharInsertDialog
+
+    owner = Owner()
+    owner.setStyleSheet(fluent_css)
+    messages = [Message.from_dict({"text": "台词", "scene_before": {"cast": slots}})
+                for slots in (cast, ["a", "b"])]
+    chat = Chat(message_list=messages)
+    actors = [SimpleNamespace(character_name=name, character_folder_name=name.lower(), live2d_json=None)
+              for name in ("A", "B")]
+    roster = TheaterCast(chat, ["A", "B"], actors, "screen")
+    session = MultiCharEditor(owner, chat, messages[0], roster.payload(roster.opening)["slots"], roster=roster)
+    owner.performance_editor = session
+    try:
+        insert = MultiCharInsertDialog(session.names, "", session.resource_window)
+        for window in (insert, session.resource_window, session.timeline_window):
+            assert "@ROLE_" not in window.styleSheet()
+        insert.deleteLater()
+        session.switch_message(1)
+        assert session.names == ["A", "B"]
+        session.scene_toggle.setChecked(True)
+        session.toggle_text_edit()
+        app.processEvents()
+        for widget in (session.message_count, session.background_buttons[False]):
+            assert widget.palette().color(widget.backgroundRole()).alpha() == 0
+        save = session.text_button
+        assert save.palette().color(save.foregroundRole()).name() == "#ffffff"
+        assert save.palette().color(save.backgroundRole()).name() == "#5a7fe7"
+    finally:
+        session.finish()
+        owner.close()
+        app.processEvents()
+
+
 def test_cast_controls_save_only_contiguous_rows_and_keep_speaker_audio_and_tracks(app):
     """阵容草稿、即时互换和说话人各自提交，角色事件仍归原身份。"""
     owner = Owner()

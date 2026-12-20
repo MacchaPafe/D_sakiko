@@ -125,12 +125,16 @@ class MultiCharPlayback:
         try:
             if action == "load":
                 messages = self._messages(command.get("messages"))
+                # 生成完成只选中并展示本段首句，后续仍由用户手动启动播放。
+                start = command.get("start_index")
+                if start is not None and (type(start) is not int or not 0 <= start < len(messages)):
+                    raise ValueError("指定的剧本起点不存在")
                 self.stop()
                 self.messages = messages
                 self.session = command["session"]
                 self.revision = command["revision"]
-                self.current_index = None
-                self.pending_index = 0
+                self.current_index = start
+                self.pending_index = start or 0
                 self.phase = "ready" if messages else "empty"
                 self.auto = False
                 self.reservation = None
@@ -141,7 +145,7 @@ class MultiCharPlayback:
                 if not command.get("preserve_scene", False):
                     self.stage.new_playback()
                     if messages:
-                        self.stage.show(self.stage.resolve(messages, 0))
+                        self.stage.show(self.stage.resolve(messages, self.pending_index))
             elif action in ("single", "auto_from"):
                 if self.load_failed:
                     return self._ack(command, False, "剧本尚未成功装载，请重新选择对话")

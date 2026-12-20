@@ -8,6 +8,7 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PyQt5.QtCore import Qt
+from PyQt5.QtGui import QInputMethodEvent
 from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton, QTableWidgetSelectionRange
 
@@ -366,6 +367,41 @@ def test_japanese_mentions_use_chinese_labels(app):
                        for item in row.findChildren(QLabel))
         row.findChild(QPushButton).click()
         assert "actor2" in form.roles
+        assert form.mentions.count() == 0
+    finally:
+        dialog.close()
+
+
+def test_mentions_wait_for_ime_and_keep_existing_rows(app):
+    """连续拼音输入期间不改动布局，选字后仅在命中名单变化时更新提醒。"""
+    dialog = make_dialog(app, False)
+    try:
+        form = dialog.pages.currentWidget().widget()
+        form.idea.setFocus()
+        form.idea.insertPlainText("丙")
+        # 模拟刚打完角色名就接着打字，候选词停留时间超过提醒的防抖间隔。
+        app.sendEvent(form.idea, QInputMethodEvent("h", []))
+        QTest.qWait(240)
+        assert form.mentions.count() == 0
+        app.sendEvent(form.idea, QInputMethodEvent("he", []))
+        commit = QInputMethodEvent()
+        commit.setCommitString("和")
+        app.sendEvent(form.idea, commit)
+        QTest.qWait(240)
+        assert form.idea.toPlainText() == "丙和"
+        assert form.mentions.count() == 1
+        row = form.mentions.itemAt(0).widget()
+        app.sendEvent(form.idea, QInputMethodEvent("wo", []))
+        QTest.qWait(240)
+        assert form.mentions.itemAt(0).widget() is row
+        commit = QInputMethodEvent()
+        commit.setCommitString("我")
+        app.sendEvent(form.idea, commit)
+        QTest.qWait(240)
+        assert form.idea.toPlainText() == "丙和我"
+        assert form.mentions.itemAt(0).widget() is row
+        form.idea.clear()
+        QTest.qWait(240)
         assert form.mentions.count() == 0
     finally:
         dialog.close()

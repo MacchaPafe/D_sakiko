@@ -30,7 +30,7 @@ import zipfile
 import uuid
 
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLineEdit, QTextBrowser, QPushButton, QDesktopWidget, QHBoxLayout, \
-    QFileDialog, QGridLayout, QApplication, QLabel, QGroupBox, QDialog, QMessageBox, QMenu, QFormLayout, QDialogButtonBox, \
+    QFileDialog, QGridLayout, QScrollArea, QApplication, QLabel, QGroupBox, QDialog, QMessageBox, QMenu, QFormLayout, QDialogButtonBox, \
     QToolButton, QStyle, QSlider, QListWidget, QListWidgetItem, QInputDialog, QComboBox, QTextEdit, QListView, QStyledItemDelegate, QCheckBox, QButtonGroup
 
 from PyQt5.QtGui import QCloseEvent, QFontDatabase, QFont, QIcon, QTextCursor, QPalette
@@ -726,7 +726,15 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.sakiko_group)
 
         self.live2d_group = QGroupBox("Live2D 模型切换")
-        self.model_layout = QGridLayout(self.live2d_group)
+        self.model_scroll = QScrollArea()
+        self.model_scroll.setFrameShape(QScrollArea.NoFrame)
+        self.model_scroll.setWidgetResizable(True)
+        self.model_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        model_grid = QWidget()
+        self.model_layout = QGridLayout(model_grid)
+        self.model_layout.setContentsMargins(0, 0, 0, 0)
+        self.model_scroll.setWidget(model_grid)
+        QVBoxLayout(self.live2d_group).addWidget(self.model_scroll)
         layout.addWidget(self.live2d_group)
 
         live2d_render_group = QGroupBox("Live2D 设置", self)
@@ -868,6 +876,7 @@ class SettingsDialog(QDialog):
                 widget.deleteLater()
         self.model_buttons = {}
         self.voice_cards = {}
+        # 最多同时显示两行，更多角色只滚动模型区，避免把下方设置挤出屏幕。
         columns = 2 if len(models) in (2, 4) else 3
         for index, (role, name, character_info) in enumerate(models):
             button = QPushButton(name)
@@ -879,6 +888,11 @@ class SettingsDialog(QDialog):
                 button.clicked.connect(lambda checked=False, target=role, label=name: self.change_live2d_model(target, label))
             self.model_buttons[role] = button
             self.model_layout.addWidget(button, index // columns, index % columns)
+        rows = min(2, (len(models) + columns - 1) // columns)
+        height = max((button.sizeHint().height() for button in self.model_buttons.values()), default=0)
+        self.model_scroll.setFixedHeight(rows * max(height, self.model_button_height)
+                                         + max(0, rows - 1) * self.model_layout.verticalSpacing())
+        self.model_scroll.verticalScrollBar().setValue(0)
         for role, name, voice in entries:
             if voice is not None:
                 card = self.build_voice_card(name, voice)
@@ -1779,7 +1793,7 @@ class ViewerGUI(QWidget):
         ))
         return request_id
 
-    def load_playback_script(self, preserve_scene: bool = False) -> None:
+    def load_playback_script(self, preserve_scene: bool = False, *, start_index=None) -> None:
         """原子同步角色和最新剧本，旧回执失效；编辑退出仅更新待播起点。"""
         highlight = getattr(self, "_playback_highlight", None)
         if highlight is not None:
@@ -1792,6 +1806,8 @@ class ViewerGUI(QWidget):
         messages = [message.as_dict() for message in self.current_chat.message_list] if self.current_chat else []
         payload = {"messages": messages, "preserve_scene": preserve_scene,
                    "blocked_reasons": sorted(self._playback_blocked_reasons)}
+        if start_index is not None:
+            payload["start_index"] = start_index
         roster = self.theater_cast(self.current_chat) if self.current_chat and hasattr(self, "theater_cast") else None
         if roster is not None:
             payload["messages"] = roster.messages()
@@ -1959,7 +1975,7 @@ class ViewerGUI(QWidget):
         ) if translation else ""
         return text_html, translation_html
 
-    def switch_chat(self, chat: Chat) -> None:
+    def switch_chat(self, chat: Chat, *, start_index=None) -> None:
         """切换当前对话，并同步文本渲染与 Live2D 角色。"""
         if getattr(self, "_audio_fill", None) is not None:
             return
@@ -1973,7 +1989,7 @@ class ViewerGUI(QWidget):
         self.refresh_chat_display()
         self.refresh_chat_list()
 
-        self.load_playback_script()
+        self.load_playback_script(start_index=start_index)
         self._refresh_open_settings_dialog()
         self.set_two_char_names()
         missing = [roster.label(role) for role in roster.opening if role and role not in roster.characters]
@@ -2494,7 +2510,13 @@ class ViewerGUI(QWidget):
         self.set_playback_block("generation", True)
         try:
             if dialog.exec_() == QDialog.Accepted and dialog.saved is not None:
-                self.switch_chat(dialog.saved.chat)
+                saved = dialog.saved
+                first_id = saved.new_message_ids[0]
+                index = next(i for i, msg in enumerate(saved.chat.message_list) if msg.id == first_id)
+                self.switch_chat(saved.chat, start_index=index)
+                # 即使舞台尚未完成装载，主窗口也立即定位到本次结果的首句。
+                self._playback_highlight.index = index
+                self._playback_highlight.apply(scroll=True)
         finally:
             self.set_playback_block("generation", False)
             self._generation_context = None
@@ -2930,7 +2952,8 @@ class ViewerGUI(QWidget):
         from live2d_support.multi_char_resources import audio_span
         from performance_types import trim_timeline
         span = audio_span(str(audio_path[0] or "") if audio_path else "", text)
-        if not span.path:
+        # GSV 清洗后没有可读文本时可能返回统一的静音占位文件，不能当作配音成功。
+        if not span.path or Path(span.path).resolve() == Path("../reference_audio/silent_audio/silence.wav").resolve():
             self.finish_audio_regeneration(context, False, "音频生成失败，原音频与编排已保留")
             return
         old_timeline = message.performance_timeline

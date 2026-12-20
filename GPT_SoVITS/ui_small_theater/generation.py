@@ -167,6 +167,26 @@ def mentions_character(text, name):
     return name in text or any(alias in text for alias in aliases)
 
 
+class IdeaEdit(QPlainTextEdit):
+    """跟踪输入法预编辑状态，避免角色提醒打断选字。"""
+
+    composition_finished = pyqtSignal()
+
+    def __init__(self):
+        """普通键盘输入无需等待输入法提交。"""
+        super().__init__()
+        self.composing = False
+
+    def inputMethodEvent(self, event):
+        """交给 Qt 处理候选词，在上屏或取消后恢复角色检查。"""
+        was_composing = self.composing
+        self.composing = bool(event.preeditString())
+        super().inputMethodEvent(event)
+        # 取消拼音时正文可能没有变化，仍需补做预编辑期间跳过的检查。
+        if was_composing and not self.composing:
+            self.composition_finished.emit()
+
+
 class GenerationForm(QWidget):
     """从同一剧本快照构建一种模式的配置，切换页签时保留输入。"""
 
@@ -406,7 +426,7 @@ class GenerationForm(QWidget):
         top.addStretch()
         if self.kind is not ContinueScriptRequest:
             box.addLayout(top)
-        self.idea = QPlainTextEdit()
+        self.idea = IdeaEdit()
         self.idea.setMinimumHeight(self.px * 5)
         if self.kind is not ContinueScriptRequest:
             self.idea.setMaximumHeight(self.px * 5)
@@ -447,6 +467,7 @@ class GenerationForm(QWidget):
         self.scan.setInterval(180)
         self.scan.timeout.connect(self.refresh_mentions)
         self.idea.textChanged.connect(self.scan.start)
+        self.idea.composition_finished.connect(self.scan.start)
 
     def build_continuation(self, box, top):
         """在原卡片内平分输入区与只读剧本，两栏各自滚动。"""
@@ -517,6 +538,9 @@ class GenerationForm(QWidget):
 
     def refresh_mentions(self):
         """先提示可直接加入的角色，再提示仅在官方角色表中命中的名字。"""
+        # 前一个字触发的定时器可能在下一段拼音输入期间到期。
+        if self.idea.composing:
+            return
         text = self.idea.toPlainText()
         installed = self.roster.characters
         matches = [(self.roster.label(key), key) for key in installed

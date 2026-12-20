@@ -43,6 +43,17 @@ def load(player, messages, **values):
                    messages=messages, **values)
 
 
+def test_generated_segment_waits_at_first_new_line(player):
+    """续写完成后定位到指定句，解除生成占用也不能自动播放。"""
+    load(player, [line("甲"), line("乙"), line("丙")], start_index=1, blocked_reasons=["generation"])
+    command(player, "unblock", reason="generation")
+    player.step(10000)
+    assert player.started() == []
+    assert (player.controller.current_index, player.controller.pending_index) == (1, 1)
+    assert player.controller.click()
+    assert player.started() == [(10000, "乙")]
+
+
 def test_load_waits_and_manual_wait_never_consumes_next_transition(player):
     load(player, [line("甲"), line("乙", scene_before={"visible_characters": ["B"]})])
     assert player.controller.phase == "ready" and player.idle()
