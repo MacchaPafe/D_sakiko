@@ -1,0 +1,35 @@
+请结合下方完整双语剧本上下文，为本批次目标角色的发言挑选贴切的 Live2D 动作（`motion`）与表情（`expression`）。
+
+{%- set target_ids = batch_roles | map(attribute='character_id') | list %}
+
+### 本批次目标角色及可用 Live2D V3 目录（共 {{ batch_roles | length }} 人）
+{% for role in batch_roles %}
+#### 角色 `{{ role.character_id }}`（{{ role.display_name }}）
+- 可用 `motions`：
+{%- if role.catalog.motions is defined and role.catalog.motions %}
+{%- for mid, desc in role.catalog.motions.items() %}
+  - `{{ mid }}`: {{ desc }}
+{%- endfor %}
+{%- else %}
+  （无可用描述动作，请对 `motion` 填 `"auto"`）
+{%- endif %}
+- 可用 `expressions`：
+{%- if role.catalog.expressions is defined and role.catalog.expressions %}
+{%- for eid, desc in role.catalog.expressions.items() %}
+  - `{{ eid }}`: {{ desc }}
+{%- endfor %}
+{%- else %}
+  （无可用描述表情，请对 `expression` 填 `"auto"`）
+{%- endif %}
+{%- if role.catalog.presets is defined and role.catalog.presets %}
+- 推荐搭配 `presets`（采用时请展开为对应的 `motion` 与 `expression` ID，勿输出预设名或 ID）：
+{%- for preset in role.catalog.presets %}
+  - {% if preset.name is defined and preset.name %}{{ preset.name }}：{% elif preset.label is defined and preset.label %}{{ preset.label }}：{% endif %}motion=`{{ preset.motion }}`, expression=`{{ preset.expression }}`{% if preset.description is defined and preset.description %}（{{ preset.description }}）{% endif %}
+{%- endfor %}
+{%- endif %}
+{% endfor %}
+### 完整双语剧本上下文（仅对标注 `[目标]` 的序号输出动作与表情）
+{% for line in lines -%}
+#{{ line.idx }} [{{ line.speaker_id if line.speaker_id else '旁白' }}]{% if line.speaker_id and line.speaker_id in target_ids %} [目标]{% endif %}{% if line.muted %} [静音]{% endif %} {{ line.text }} / {{ line.translation }} ({{ line.emotion }}){% if line.stage_note is defined and line.stage_note and (line.stage_note | trim) %} [舞台备注: {{ line.stage_note | trim }}]{% endif %}
+{% endfor %}
+请直接输出 JSON 对象（键仅限上方标注 `[目标]` 的原始 `idx` 字符串）。

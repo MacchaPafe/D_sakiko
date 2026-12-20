@@ -1,0 +1,39 @@
+请为以下本次台词编排稀疏的舞台演出配置（`scene_before`）。
+
+### 全部参演角色（`character_id` -> 中文名）
+{% for cid, name in cast_roster.items() -%}
+- `{{ cid }}`: {{ name }}
+{% endfor %}
+### 进入本段前的初始舞台状态（`initial_stage_state`）
+- 当前出场阵容 `cast`：[{% if initial_stage_state.cast is defined and initial_stage_state.cast %}{% for slot in initial_stage_state.cast %}{% if slot %}`{{ slot }}`{% else %}null{% endif %}{% if not loop.last %}, {% endif %}{% endfor %}{% else %}null, null{% endif %}]
+- 当前背景 `background`：{% if initial_stage_state.background is defined and initial_stage_state.background %}`{{ initial_stage_state.background }}`{% else %}（未指定 / 沿用默认背景）{% endif %}
+- 当前音乐 `bgm`：{% if initial_stage_state.bgm is defined and initial_stage_state.bgm %}{% if initial_stage_state.bgm.action is defined and initial_stage_state.bgm.action == 'stop' %}已停播（当前无 BGM；如需恢复播放请显式输出 `play`）{% elif initial_stage_state.bgm.action is defined and initial_stage_state.bgm.action == 'play' and initial_stage_state.bgm.file is defined and initial_stage_state.bgm.file %}正在播放 `{{ initial_stage_state.bgm.file }}`{% else %}{{ initial_stage_state.bgm }}{% endif %}{% else %}（未指定 / 沿用默认 BGM 状态）{% endif %}
+- 是否为整剧开头 `is_script_start`：`{{ 'true' if is_script_start else 'false' }}`（{% if is_script_start %}本段从全剧第 0 句开始，**严禁**在第 `"0"` 句使用黑场 `transition`{% else %}本段为续写或中段改戏，若第 `"0"` 句确有时间跳跃或大换场，可以使用黑场 `transition`{% endif %}）
+
+### 本地可用素材清单
+- 可用背景图片（共 {{ available_backgrounds | length }} 张）：
+{%- if available_backgrounds %}
+{%- for filename, meta in available_backgrounds.items() %}
+  - `{{ filename }}`：{% if meta.name is defined and meta.name %}{{ meta.name }}{% endif %}{% if meta.scene is defined and meta.scene %}｜场景：{{ meta.scene }}{% endif %}{% if meta.time_of_day is defined and meta.time_of_day %}｜时段：{{ meta.time_of_day }}{% endif %}{% if meta.mood is defined and meta.mood %}｜氛围：{{ meta.mood | join('、') if meta.mood is iterable and meta.mood is not string else meta.mood }}{% endif %}{% if meta.description is defined and meta.description %}｜说明：{{ meta.description }}{% endif %}
+{%- endfor %}
+{%- else %}
+  （清单为空：本轮请勿输出 `background` 字段）
+{%- endif %}
+
+- 可用 BGM（共 {{ available_bgm | length }} 首）：
+{%- if available_bgm %}
+{%- for filename, meta in available_bgm.items() %}
+  - `{{ filename }}`：{% if meta.name is defined and meta.name %}{{ meta.name }}{% endif %}{% if meta.mood is defined and meta.mood %}｜氛围：{{ meta.mood | join('、') if meta.mood is iterable and meta.mood is not string else meta.mood }}{% endif %}{% if meta.description is defined and meta.description %}｜说明：{{ meta.description }}{% endif %}
+{%- endfor %}
+{%- if (available_bgm | length) == 1 %}
+  （提示：当前仅有 1 首可用 BGM，仅在需要开场起乐、冷场停播或重新淡入时使用，切勿无故反复切播。）
+{%- endif %}
+{%- else %}
+  （清单为空：本轮请勿输出 `bgm` 的 `play` 动作；仅在需要制造静默时可使用 `stop`）
+{%- endif %}
+
+### 本次待编排台词列表
+{% for line in lines -%}
+#{{ line.idx }} [{{ line.speaker_id if line.speaker_id else '旁白' }}]{% if line.muted %} [静音]{% endif %} {{ line.text }} / {{ line.translation }} ({{ line.emotion }}){% if line.stage_note is defined and line.stage_note and (line.stage_note | trim) %} [舞台备注: {{ line.stage_note | trim }}]{% endif %}
+{% endfor %}
+请直接输出稀疏 JSON 对象（键为字符串形式的原始 `idx`）。

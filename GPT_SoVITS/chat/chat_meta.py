@@ -99,13 +99,24 @@ class TheaterMeta:
     # 当前小剧场的情景，即背景信息，比如：“放学后，祥子遇到了堵在羽丘门口的素世”
     situation: str = ""
     extra_character_ids: list[str] = field(default_factory=list)
+    # 续写默认沿用上次保存的方向，旧剧本按自由发挥处理。
+    direction_id: str = "free"
+    # 第三位起按目录 ID 关联设定，避免因角色改名或出场顺序变化而串用台词风格。
+    extra_character_settings: dict[str, TheaterCharacterMeta] = field(default_factory=dict)
 
     @classmethod
     def from_dict(cls, data: object) -> "TheaterMeta":
         """从字典数据创建小剧场配置。"""
         mapping = _as_mapping(data)
         extra = mapping.get("extra_character_ids")
+        settings = _as_mapping(mapping.get("extra_character_settings"))
         return cls(
+            direction_id=_as_str(mapping.get("direction_id")).strip() or "free",
+            extra_character_settings={
+                cid: TheaterCharacterMeta.from_dict(row)
+                for cid, row in settings.items()
+                if isinstance(cid, str) and cid.strip() and isinstance(row, Mapping)
+            },
             character_0=TheaterCharacterMeta.from_dict(mapping.get("character_0")),
             character_1=TheaterCharacterMeta.from_dict(mapping.get("character_1")),
             situation=_as_str(mapping.get("situation")),
@@ -121,6 +132,11 @@ class TheaterMeta:
             "character_1": self.character_1.to_dict(),
             "situation": self.situation,
             **({"extra_character_ids": list(self.extra_character_ids)} if self.extra_character_ids else {}),
+            # 默认值与缺省读取结果一致，打开旧剧本再保存时无需新增空字段。
+            **({"direction_id": self.direction_id} if self.direction_id != "free" else {}),
+            **({"extra_character_settings": {
+                cid: row.to_dict() for cid, row in self.extra_character_settings.items()
+            }} if self.extra_character_settings else {}),
         }
 
 

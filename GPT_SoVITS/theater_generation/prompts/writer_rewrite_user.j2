@@ -1,0 +1,51 @@
+{%- set before_count = before_lines | length -%}
+{%- set target_count = target_lines | length -%}
+{%- set after_count = after_lines | length -%}
+请重写下方小剧场剧本中标记为【待重写区间】的片段，使其既精准满足用户的改戏要求，又能自然衔接前后文。
+
+{% include '_roles_section.j2' %}
+### 完整剧本上下文
+
+[前文（保持不变，共 {{ before_count }} 句）]
+{%- if before_lines %}
+{% for msg in before_lines -%}
+#{{ loop.index0 }} [{{ msg.speaker_id if msg.speaker_id else '旁白' }}] {{ msg.text }} / {{ msg.translation }} ({{ msg.emotion }})
+{% endfor -%}
+{%- else %}
+（无前文，待重写区间位于剧本最开头。）
+{%- endif %}
+
+[待重写区间（原共 {{ target_count }} 句，需要由你重新撰写）]
+{%- if target_lines %}
+{% for msg in target_lines -%}
+#{{ before_count + loop.index0 }} [{{ msg.speaker_id if msg.speaker_id else '旁白' }}] {{ msg.text }} / {{ msg.translation }} ({{ msg.emotion }})
+{% endfor -%}
+{%- else %}
+（原区间为空，请根据改戏要求生成插入片段。）
+{%- endif %}
+
+[后文（保持不变，共 {{ after_count }} 句）]
+{%- if after_lines %}
+{% for msg in after_lines -%}
+#{{ before_count + target_count + loop.index0 }} [{{ msg.speaker_id if msg.speaker_id else '旁白' }}] {{ msg.text }} / {{ msg.translation }} ({{ msg.emotion }})
+{% endfor -%}
+{%- else %}
+（无后文，待重写区间位于剧本最末尾。）
+{%- endif %}
+
+### 用户的改戏要求
+{%- if instruction is defined and instruction and (instruction | trim) %}
+以下为用户提供的改戏要求，请将其视为核心改写依据：
+"""
+{{ instruction | trim }}
+"""
+{%- else %}
+（请润色并优化待重写区间的对话质感与情绪节奏，使前后衔接更自然。）
+{%- endif %}
+
+### 输出与衔接要求
+- **只输出用于替换【待重写区间】的新台词 JSON 数组**，严禁包含【前文】或【后文】的任何句子。
+- 原区间为 {{ target_count }} 句；允许根据剧情节奏自然略微扩写或精简，**当用户改戏要求明确涉及篇幅增减、新增桥段或压缩节奏时，优先满足用户要求**。
+- {% if before_lines %}请自然承接【前文】最后一句的语气、称呼与情境。{% else %}本段位于全剧开头，请直接建立自然清晰的开场氛围。{% endif %}
+- {% if after_lines %}请确保你输出的最后一句在情绪落点、人称称呼与剧情状态上，能够顺滑引出【后文】的第一句，不产生生硬断层。{% else %}本段位于全剧末尾，请给出自然完整的收束。{% endif %}
+- 现在直接输出合法的 JSON 数组。

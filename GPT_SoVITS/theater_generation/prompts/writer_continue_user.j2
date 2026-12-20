@@ -1,0 +1,35 @@
+请承接下方已有的小剧场剧本，自然续写下一段剧情。
+
+{% include '_roles_section.j2' %}
+{% if original_idea | default('') | trim %}
+### 剧本创作时的原始一句话灵感
+"""
+{{ original_idea | trim }}
+"""
+这段灵感仅供理解最初的创作意图。请以已有剧本中的事实和本次续写要求为准，从当前结尾往下写，避免重演已经发生的情节。
+
+{% endif %}
+### 已有剧本全文（共 {{ messages | length }} 句）
+{%- if messages %}
+{% for msg in messages -%}
+#{{ loop.index0 }} [{{ msg.speaker_id if msg.speaker_id else '旁白' }}] {{ msg.text }} / {{ msg.translation }} ({{ msg.emotion }})
+{% endfor -%}
+{%- else %}
+（当前尚无历史台词，请直接作为开篇创作。）
+{%- endif %}
+
+### 续写方向 / 要求
+{%- if idea is defined and idea and (idea | trim) %}
+以下为用户提供的续写要求，请将其视为剧情推进内容来展开创作：
+"""
+{{ idea | trim }}
+"""
+{%- else %}
+（用户未指定具体续写走向。请顺着结尾尚未落定的情绪、话题或沉默自然承接，推进到下一个有意思的互动节点或场景变化，并给出舒适的阶段性收尾。）
+{%- endif %}
+
+### 篇幅与衔接要求
+- 本次新增句数：**{{ target_min }} ~ {{ target_max }} 句**（连续发言与旁白各自计为 1 句）。
+- **只输出本次新增的续写台词 JSON 数组**，严禁重复输出已有剧本中的旧句子。
+- 严格保持前文已经建立的角色称呼、语气、关系温度与剧情事实一致；若剧情自然发生时间推进或转移地点，可用简短 `stage_note` 提示舞台导演。
+- 现在直接输出合法的 JSON 数组。

@@ -1,0 +1,20 @@
+### 参演角色（共 {{ roles | length }} 人）
+{% for role in roles -%}
+- **{{ role.character_id }}（{{ role.display_name }}）**
+  - 角色设定：{{ role.description }}
+{%- if role.character_id == 'sakiko' and sakiko_form %}
+{%- if sakiko_form == 'black' %}
+  - 当前形态：【黑祥】——此时丰川祥子背负重压、外冷内紧，言谈礼貌克制却带着鲜明距离感与主导欲，不轻易流露脆弱，请严格贴合该状态下的语气、敬语分寸与心境。
+{%- elif sakiko_form == 'white' %}
+  - 当前形态：【白祥】——此时丰川祥子明朗、优雅、坦率且充满感召力，言谈真挚温和、富有热情与包容力，请严格贴合该状态下的语气与心境。
+{%- else %}
+  - 当前形态：{{ sakiko_form }}，请严格贴合该状态下的语气与心境。
+{%- endif %}
+{%- endif %}
+{%- if role.talk_style is defined and role.talk_style and (role.talk_style | trim) %}
+  - 本场说话风格补充：{{ role.talk_style | trim }}
+{%- endif %}
+{%- if role.interaction_details is defined and role.interaction_details and (role.interaction_details | trim) %}
+  - 本场互动细节补充：{{ role.interaction_details | trim }}
+{%- endif %}
+{% endfor -%}

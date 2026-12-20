@@ -1983,6 +1983,8 @@ class ChatManager:
         self.storage_notices: list[str] = []
         self.storage_error: str | None = None
         self._storage_metadata: dict[str, object] = {}
+        # 只记录当前窗口见过的剧本。其他窗口新建的剧本不在这里，不能当成本地删除。
+        self._theater_baseline: dict[str, str] = {}
         import weakref
         for chat in self.chat_list:
             chat._timeline.storage_owner = weakref.ref(self)
@@ -2703,10 +2705,22 @@ class ChatManager:
                 except (CorruptConversation, KeyError, ValueError, TypeError, AttributeError):
                     backup = backup_corrupt(target)
                     write_document(target, snapshot)
+                    self._remember_theater()
                     self.storage_error = None
                     self._storage_notice(
                         f"已备份损坏存档至 {backup}，并从当前内存恢复保存；另一类会话可能不是最新版本。"
                     )
+                    return
+                if self.write_scope == ChatType.SMALL_THEATER:
+                    from .theater_script_store import merge_scripts
+                    current = merge_scripts(latest, snapshot["chat_list"], self._theater_baseline)
+                    write_document(target, latest)
+                    # 写入成功后才推进基线。保留本地快照的指纹，避免把尚未刷新的外部改动当成已读。
+                    self._theater_baseline = current
+                    for chat, row in zip(self.chat_list, snapshot["chat_list"]):
+                        if chat.type == ChatType.SMALL_THEATER:
+                            chat._timeline.data["revision"] = row.get("revision", 0)
+                    self.storage_error = None
                     return
                 previous_revisions = {str(payload.get("id", "")): payload.get("revision", 0)
                                       for payload in latest["chat_list"]}
@@ -2725,6 +2739,8 @@ class ChatManager:
                     ]
                 latest["conversation_schema_version"] = 1
                 write_document(target, latest)
+                if self.write_scope is None:
+                    self._remember_theater()
                 revisions = {payload["id"]: payload.get("revision", 0) for payload in latest["chat_list"]}
                 for chat in self.chat_list:
                     if chat.chat_id in revisions:
@@ -2734,6 +2750,11 @@ class ChatManager:
             self.storage_error = f"聊天记录保存失败，未保存内容仍在内存中，请重试：{exc}"
             self._storage_notice(self.storage_error)
             raise
+
+    def _remember_theater(self) -> None:
+        """在加载或全量保存成功后记录本地剧本指纹，作为下次增量合并的比较基准。"""
+        from .theater_script_store import baseline
+        self._theater_baseline = baseline(self.chat_list)
 
     @classmethod
     def load(cls, file: Union[Path, str] = "../reference_audio/all_conversation.json") -> "ChatManager":
@@ -2748,6 +2769,7 @@ class ChatManager:
         with conversation_lock(target):
             data, notice = migrate_document(target, read_document(target))
             manager = cls.from_dict(data)
+            manager._remember_theater()
             if notice:
                 manager._storage_notice(notice)
             return manager
@@ -2872,6 +2894,7 @@ def get_chat_manager(write_scope: ChatType | None = None) -> ChatManager:
         if migrated:
             _move_legacy_files_to_backup([str(path) for path in migrated])
         manager.write_scope = write_scope
+        manager._remember_theater()
         if notice:
             manager._storage_notice(notice)
         _global_chat_manager = manager
