@@ -43,6 +43,7 @@ from chat.chat_meta import TheaterMeta
 from log import get_logger, setup_logging, get_log_queue, shutdown_logging
 from qtUI import ChangeL2DModelWindow
 from live2d_support.model_catalog import Live2DModelOption
+from live2d_support.character_forms import theater_default_model
 from live2d_support.motion_capabilities import get_live2d_motion_capabilities
 from live2d_support.model_normalizer import normalize_live2d_model_for_project
 from live2d_support.runtime_adapter import detect_live2d_runtime_version
@@ -856,7 +857,7 @@ class SettingsDialog(QDialog):
         layout.addWidget(self.sakiko_group)
 
         self.live2d_group = QGroupBox("Live2D 模型切换")
-        self.model_layout = QHBoxLayout(self.live2d_group)
+        self.model_layout = QGridLayout(self.live2d_group)
         layout.addWidget(self.live2d_group)
 
         live2d_render_group = QGroupBox("Live2D 设置", self)
@@ -952,7 +953,7 @@ class SettingsDialog(QDialog):
         self.refresh_roles()
 
     def refresh_roles(self):
-        """根据已保存的舞台阵容更新模型入口和按角色绑定的语音卡。"""
+        """主界面允许全剧换装，编排器和语音卡沿用当前两席。"""
         editor = self.editor
         if editor is not None and editor.roster is not None:
             roster = editor.roster
@@ -968,9 +969,12 @@ class SettingsDialog(QDialog):
             by_name = {char.character_name: char for char in self.all_characters}
             entries = [(by_name[name].character_folder_name, name, by_name[name])
                        for name in self.character_names if name in by_name]
-        if entries == self.role_entries:
+        models = entries
+        if editor is None and roster is not None:
+            models = [(role, roster.label(role), roster.characters.get(role)) for role in roster.model_role_ids()]
+        if (models, entries) == self.role_entries:
             return
-        self.role_entries = entries
+        self.role_entries = (models, entries)
 
         for layout in (self.model_layout, self.voice_layout):
             while layout.count():
@@ -979,19 +983,22 @@ class SettingsDialog(QDialog):
                 widget.deleteLater()
         self.model_buttons = {}
         self.voice_cards = {}
-        for role, name, voice in entries:
+        columns = 2 if len(models) in (2, 4) else 3
+        for index, (role, name, character_info) in enumerate(models):
             button = QPushButton(name)
             button.setMinimumHeight(self.model_button_height)
-            button.setEnabled(voice is not None)
-            if voice is None:
+            button.setEnabled(character_info is not None)
+            if character_info is None:
                 button.setToolTip("本机未安装此角色")
             else:
                 button.clicked.connect(lambda checked=False, target=role, label=name: self.change_live2d_model(target, label))
+            self.model_buttons[role] = button
+            self.model_layout.addWidget(button, index // columns, index % columns)
+        for role, name, voice in entries:
+            if voice is not None:
                 card = self.build_voice_card(name, voice)
                 self.voice_cards[role] = card
                 self.voice_layout.addWidget(card, 1)
-            self.model_buttons[role] = button
-            self.model_layout.addWidget(button)
         self.live2d_group.setVisible(bool(self.model_buttons))
         self.voice_group.setVisible(bool(self.voice_cards))
         self.sakiko_group.setVisible("sakiko" in self.voice_cards)
@@ -1077,6 +1084,7 @@ class SettingsDialog(QDialog):
         )
 
     def change_live2d_model(self, role, name):
+        """打开指定演员的模型选择窗口，将结果绑定到打开时的剧本和形态。"""
         chat = self.editor.chat if self.editor is not None else self.parent_gui.current_chat
         if chat is None:
             return
@@ -1775,7 +1783,9 @@ class ViewerGUI(QWidget):
     def _default_model_path_from_index(self, char_index: int) -> Optional[str]:
         """根据角色索引获取可选默认 Live2D 模型路径。"""
         if 0 <= char_index < len(self.character_list):
-            return self.character_list[char_index].live2d_json
+            actor = self.character_list[char_index]
+            return theater_default_model(actor.character_folder_name, actor.live2d_json,
+                                         "black" if self.sakiko_state else "white")
         return None
 
     def _prepare_live2d_model_for_switch(self, model_path: str, action_label: str) -> bool:
@@ -1895,11 +1905,7 @@ class ViewerGUI(QWidget):
                 if slot not in override_paths and self.current_chat is not None:
                     model_path = self.current_chat.get_custom_live2d_model_meta(char_name)
                 if slot not in override_paths and self.current_chat is None:
-                    if self.character_list[char_index].character_folder_name == "sakiko":
-                        from live2d_support.character_forms import default_form_model
-                        model_path = default_form_model("black" if self.sakiko_state else "white")
-                    else:
-                        model_path = self._default_model_path_from_index(char_index)
+                    model_path = self._default_model_path_from_index(char_index)
 
                 slots.append({
                     "slot": slot,
@@ -2097,10 +2103,8 @@ class ViewerGUI(QWidget):
         if chat is not self.current_chat or form != chat.get_character_form(role) or editor is not self.performance_editor:
             self.message_queue.put("对话或形态已变化，请重新打开模型窗口。")
             return
-        roles = editor.current_cast() if editor is not None else [
-            self.character_list[index].character_folder_name if index is not None else None
-            for index in self.current_char_index
-        ]
+        roster = editor.roster if editor is not None else self.theater_cast(chat)
+        roles = editor.current_cast() if editor is not None else roster.model_role_ids()
         if role not in roles:
             self.message_queue.put("出场角色已变化，请重新选择模型。")
             return
@@ -2110,7 +2114,10 @@ class ViewerGUI(QWidget):
             return
         previous_models = dict(chat.meta.live2d_models)
         previous_forms = copy.deepcopy(chat.meta.live2d_form_models)
-        set_model_override(chat.meta, character_name, role, None if option.is_default else model_path, form)
+        # 用户主动点选原装 V2 也属于明确选择。只有与自动选装一致时才清除覆盖。
+        automatic = roster.default_model(role) if option.is_default else None
+        follows_default = automatic and Path(automatic).resolve() == Path(model_path).resolve()
+        set_model_override(chat.meta, character_name, role, None if follows_default else model_path, form)
         if not self._save_chat():
             chat.meta.live2d_models = previous_models
             chat.meta.live2d_form_models = previous_forms
@@ -2118,8 +2125,15 @@ class ViewerGUI(QWidget):
         if editor is not None:
             editor.refresh_model_preview(self._theater_opening_payload(editor.roster))
             return
-        # 设置面板中的“切同角色不同模型”不应中断正在播放的句子
-        char_index = roles.index(role)
+        if role not in roster.opening:
+            # 额外演员可能尚未登场，不能用开场左右槽位作为其身份。
+            self.to_live2d_change_character_queue.put({
+                "type": "set_script_role_model", "session": self._playback_session,
+                "revision": self._playback_revision, "role": role,
+                "model_json_path": roster.payload((role, None))["slots"][0]["model_json_path"],
+            })
+            return
+        char_index = roster.opening.index(role)
         self.sync_live2d_active_slots(
             override_paths={char_index: model_path},
             preserve_playback=True,

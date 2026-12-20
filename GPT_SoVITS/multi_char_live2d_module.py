@@ -36,6 +36,7 @@ from live2d_support.runtime_adapter import (
     detect_live2d_runtime_version,
 )
 from live2d_support.motion_semantics import motion_group_for_emotion
+from live2d_support.character_forms import theater_default_model
 from live2d_support.runtime_session import Live2DRuntimeSession
 
 logger = get_logger(__name__)
@@ -700,20 +701,15 @@ class Live2DModule:
         - slot=0：左侧显示的模型
         - slot=1：右侧显示的模型
         """
-        slots: list[dict[str, object]] = [
-            {
-                "slot": 0,
-                "character_name": self.character_list[0].character_name,
-                "character_folder_name": getattr(self.character_list[0], "character_folder_name", None),
-                "model_json_path": self.character_list[0].live2d_json,
-            },
-            {
-                "slot": 1,
-                "character_name": self.character_list[1].character_name,
-                "character_folder_name": getattr(self.character_list[1], "character_folder_name", None),
-                "model_json_path": self.character_list[1].live2d_json,
-            }
-        ]
+        slots = []
+        for index, actor in enumerate(self.character_list[:2]):
+            role = getattr(actor, "character_folder_name", None)
+            slots.append({
+                "slot": index,
+                "character_name": actor.character_name,
+                "character_folder_name": role,
+                "model_json_path": theater_default_model(role, actor.live2d_json, "black"),
+            })
         return self._normalize_slots_payload(slots)
 
     def _normalize_slots_payload(self, slots_payload: object) -> list[dict[str, object]]:
@@ -1566,6 +1562,10 @@ class Live2DModule:
                         tell_qt_this_turn_finish_queue.put(expression_preview.execute(model, x))
                         if expression_preview.session_id:
                             playback.cancel_hint()
+                    elif message_type == "set_script_role_model":
+                        if playback.matches(x["session"], x["revision"]):
+                            performance.resources.clear()
+                            stage.update_extra_model(playback.messages, x["role"], x["model_json_path"])
                     elif message_type == "set_active_slots":
                         expression_preview.close()
                         performance.resources.clear()

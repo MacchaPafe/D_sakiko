@@ -101,6 +101,26 @@ class MultiCharStage:
             target["background"] = self.backgrounds.current_name
         return target
 
+    def update_extra_model(self, messages, role, model_path):
+        """同步额外演员的逐句模型和过渡目标，保留播放进度与正在执行的转场。"""
+        def update_slots(payload):
+            """按角色目录 ID 更新路径，角色左右换位后仍能命中。"""
+            if not payload:
+                return False
+            for slot in payload["slots"]:
+                if slot.get("character_folder_name") == role:
+                    slot["model_json_path"] = model_path
+                    return True
+            return False
+
+        for turn in messages:
+            update_slots(turn.get("stage_slots"))
+        if self.target:
+            update_slots(self.target.get("slots"))
+        current = self.state.get("slots")
+        if update_slots(current) and self.bind_cast is not None:
+            self.bind_cast(current)
+
     def show(self, state):
         """立即应用完整目标状态，不补播历史动作或黑场。"""
         self.cancel()

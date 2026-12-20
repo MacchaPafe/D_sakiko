@@ -874,6 +874,7 @@ def test_emotion_menu_saves_only_current_emotion_and_follows_the_speaker(editor,
 
 
 def test_settings_opens_from_editor_and_follows_saved_cast(app, monkeypatch, tmp_path):
+    """主窗口可设置全剧模型，进入编排后仅展示当前句阵容。"""
     import multi_char_main
     from multi_char_main import ViewerGUI
 
@@ -915,6 +916,18 @@ def test_settings_opens_from_editor_and_follows_saved_cast(app, monkeypatch, tmp
                         lambda: SimpleNamespace(character_class_list=characters))
     owner.open_settings_dialog()
     main_dialog = owner.settings_dialog
+    assert list(main_dialog.model_buttons) == ["a", "b", "c"]
+    assert list(main_dialog.voice_cards) == ["a", "b"]
+    owner._playback_session = chat.chat_id
+    owner._playback_revision = 3
+    owner.to_live2d_change_character_queue = Queue()
+    extra_path = str(tmp_path / "extra.model3.json")
+    owner._on_live2d_model_changed("c", "C", SimpleNamespace(model_json_path=extra_path, is_default=False), chat=chat)
+    assert chat.meta.live2d_models["C"] == extra_path
+    assert owner.to_live2d_change_character_queue.get_nowait() == {
+        "type": "set_script_role_model", "session": chat.chat_id, "revision": 3,
+        "role": "c", "model_json_path": extra_path,
+    }
     main_font_pixels = main_dialog.label_model_move_info.font().pixelSize()
     main_subtitle_size = main_dialog.subtitle_modes.sizeHint()
     main_dialog.close()
@@ -949,7 +962,7 @@ def test_settings_opens_from_editor_and_follows_saved_cast(app, monkeypatch, tmp
         monkeypatch.setattr(multi_char_main, "ChangeL2DModelWindow", model_window)
         session.draft["characters"]["A"]["motions"].append({"at_ms": 1, "resource": {"logical_id": "kept"}})
         dialog.model_buttons["a"].click()
-        assert chat.meta.live2d_models == {"A": path}
+        assert chat.meta.live2d_models == {"A": path, "C": extra_path}
         assert session.draft["characters"]["A"]["motions"]
         assert session.preview_opening_slots["slots"][0]["model_json_path"] == path
         assert str(session.resources["A"].path) == path

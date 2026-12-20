@@ -1277,17 +1277,21 @@ class Chat:
         """
         获取指定角色的模型目标；显式目标即使失效也原样返回，否则解析默认模型。
         """
-        from live2d_support.character_forms import explicit_model, default_form_model
+        from live2d_support.character_forms import explicit_model, default_form_model, theater_default_model
         folder = "sakiko" if character_name == "祥子" else ""
         model_path = explicit_model(self.meta, character_name, folder, form)
         if isinstance(model_path, str) and model_path.strip():
             return model_path.strip()
         if folder == "sakiko":
+            if self.type == ChatType.SMALL_THEATER:
+                return theater_default_model(folder, None, form or self.get_character_form())
             return default_form_model(form or self.get_character_form())
         from character import GetCharacterAttributes
         char_manager = GetCharacterAttributes()
         for one in char_manager.character_class_list:
             if one.character_name == character_name:
+                if self.type == ChatType.SMALL_THEATER:
+                    return theater_default_model(one.character_folder_name, one.live2d_json)
                 return one.live2d_json
         return None
     

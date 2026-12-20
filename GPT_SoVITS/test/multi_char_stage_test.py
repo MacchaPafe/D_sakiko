@@ -57,6 +57,24 @@ def stage():
     )
 
 
+def test_extra_model_follows_role_across_positions(stage):
+    """未登场换装只更新待播内容，换位后再换装也能命中当前模型。"""
+    stage.bind_cast = Mock()
+    left = {"character_folder_name": "c", "model_json_path": "old"}
+    right = {"character_folder_name": "b", "model_json_path": "other"}
+    turns = [{"stage_slots": {"slots": [left, right]}}]
+    stage.target = {"slots": {"slots": [dict(right), dict(left)]}}
+    stage.update_extra_model(turns, "c", "new")
+    stage.bind_cast.assert_not_called()
+    assert left["model_json_path"] == "new"
+    assert stage.target["slots"]["slots"][1]["model_json_path"] == "new"
+    stage.state = deepcopy(stage.target)
+    stage.update_extra_model(turns, "c", "latest")
+    stage.bind_cast.assert_called_once_with(stage.state["slots"])
+    assert stage.state["slots"]["slots"][1]["model_json_path"] == "latest"
+    assert right["model_json_path"] == "other"
+
+
 def tick_at(stage, milliseconds):
     """将时钟设置为本次阶段开始后的指定毫秒并推进一帧。"""
     stage.clock.return_value = stage.started + milliseconds / 1000

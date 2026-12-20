@@ -35,6 +35,37 @@ def theater(chat):
     return gui
 
 
+def test_theater_prefers_v3_without_overriding_explicit_costumes(tmp_path, monkeypatch):
+    """验证额外 V3、黑白祥选装、仅有 V2 和用户主动指定旧模型的优先级。"""
+    from live2d_support import model_catalog
+    from live2d_support.theater_cast import TheaterCast
+
+    def model(directory, v3):
+        """创建可供模型目录和表演目录共同读取的最小入口。"""
+        directory.mkdir(parents=True)
+        path = directory / ("actor.model3.json" if v3 else "actor.model.json")
+        path.write_text('{"FileReferences": {}}' if v3 else '{"model":"actor.moc"}', encoding="utf-8")
+        return str(path)
+
+    old = model(tmp_path / "a/live2D_model", False)
+    extra = model(tmp_path / "a/extra_model/校服", True)
+    only_v2 = model(tmp_path / "b/live2D_model", False)
+    white = model(tmp_path / "sakiko/extra_model/春季常服", True)
+    black = model(tmp_path / "sakiko/extra_model/演出服", True)
+    catalog = model_catalog.Live2DModelCatalog(tmp_path)
+    monkeypatch.setattr(model_catalog, "Live2DModelCatalog", lambda root: catalog)
+    characters = [SimpleNamespace(character_folder_name=key, character_name=name, live2d_json=path)
+                  for key, name, path in (("a", "A", old), ("b", "B", only_v2), ("sakiko", "祥子", None))]
+    chat = Chat()
+    roster = TheaterCast(chat, ["A", "B"], characters, "screen")
+    assert [slot["model_json_path"] for slot in roster.payload(roster.opening)["slots"]] == [extra, only_v2]
+    assert roster.default_model("sakiko") == black
+    chat.set_character_form("white")
+    assert roster.default_model("sakiko") == white
+    chat.update_custom_live2d_model_meta("A", old)
+    assert roster.payload(("sakiko", "a"))["slots"][1]["model_json_path"] == old
+
+
 def test_theater_form_switch_updates_model_voice_and_preserves_other_form():
     chat = Chat(meta={"live2d_form_models": {"sakiko": {"black": "black-v2", "white": "white-v3"}}})
     gui = theater(chat)

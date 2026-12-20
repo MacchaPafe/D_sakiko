@@ -2,7 +2,7 @@
 from copy import deepcopy
 
 from chat.archive import python_meta
-from live2d_support.character_forms import default_form_model, explicit_model
+from live2d_support.character_forms import explicit_model, theater_default_model
 from live2d_support.multi_char_scene import resolve_casts
 
 
@@ -24,6 +24,7 @@ class TheaterCast:
         self.chat = chat
         self.facing = facing
         self.characters = {character.character_folder_name: character for character in characters}
+        self._default_models = {}
         saved_names = python_meta(chat._timeline.data).get("characterNames", {})
         self.saved_names = dict(saved_names) if isinstance(saved_names, dict) else {}
         candidates = {}
@@ -55,6 +56,15 @@ class TheaterCast:
     def role_ids(self):
         """按开场顺序和加入顺序列出剧本可用角色。"""
         return list(dict.fromkeys(role for role in (*self.opening, *self.meta.extra_character_ids) if role))
+
+    def model_role_ids(self):
+        """模型设置还需覆盖从候选名单移除、但在已保存的场景里仍出场的演员。"""
+        roles = dict.fromkeys(self.role_ids())
+        for cast in self.casts():
+            for role in cast:
+                if role:
+                    roles[role] = None
+        return list(roles)
 
     def can_remove(self, role):
         """额外角色可以退出可用名单，开场角色仍由剧本的开场设定提供。"""
@@ -102,6 +112,15 @@ class TheaterCast:
             result["characters"] = {keys.get(key, key): value for key, value in tracks.items()}
         return result
 
+    def default_model(self, role):
+        """在同一剧本阵容内复用自动选装结果，换形态后独立解析。"""
+        form = self.chat.get_character_form(role)
+        key = (role, form)
+        if key not in self._default_models:
+            path = getattr(self.characters.get(role), "live2d_json", None)
+            self._default_models[key] = theater_default_model(role, path, form)
+        return self._default_models[key]
+
     def payload(self, cast):
         """准备左右槽位的模型目标。缺失角色保留身份，空槽位可独立加载。"""
         slots = []
@@ -113,7 +132,7 @@ class TheaterCast:
             if character is not None:
                 path = explicit_model(self.chat.meta, name, role)
                 if not path:
-                    path = default_form_model(sakiko_form) if role == "sakiko" else getattr(character, "live2d_json", None)
+                    path = self.default_model(role)
             slots.append({"slot": side, "character_name": name, "character_folder_name": role,
                           "model_json_path": path, "empty": role is None,
                           "sakiko_state": sakiko_form == "black"})
