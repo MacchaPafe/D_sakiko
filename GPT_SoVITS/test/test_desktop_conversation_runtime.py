@@ -386,7 +386,10 @@ class ConversationTests(unittest.TestCase):
             self.assertEqual(self.runtime.active, ("a", turn))
             self.manager.get_chat_by_id.return_value = target
             target.get_character_name.return_value = "已删除的角色"
-            ChatGUI.switch_chat_by_id(host, "b")
+            # 缺失角色时只能只读查看，测试宿主不是真实窗口，隔离实际的 Qt 弹窗。
+            with patch("ui_qt.components.archive_reader.show_archive_reader") as reader:
+                ChatGUI.switch_chat_by_id(host, "b")
+                reader.assert_called_once_with(host, target)
             self.assertEqual(self.runtime.active, ("a", turn))
             self.assertEqual(host.current_chat_id, "a")
             target.get_character_name.return_value = "爱音"

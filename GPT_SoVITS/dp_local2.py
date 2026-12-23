@@ -821,13 +821,8 @@ class DSLocalAndVoiceGen:
         """从本轮冻结配置中解析 DeepSeek Files 服务作用域。"""
         config = getattr(self, "d_sakiko_config", None)
         from llm.configuration import resolve_config
-        if config is not None and resolve_config(config).protocol == "responses":
-            return None
-        if (bool(self.d_sakiko_config.enable_custom_llm_api_provider.value)
-                and getattr(getattr(self.d_sakiko_config, "custom_llm_api_protocol", None), "value", "") == "responses"):
-            return None
-
-        if config is None:
+        # 反馈预览可能没有冻结配置，必须在读取具体供应商选项之前返回。
+        if config is None or resolve_config(config).protocol == "responses":
             return None
         if config.use_default_deepseek_api.value:
             return None

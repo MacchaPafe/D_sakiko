@@ -59,6 +59,11 @@ class ChatDisplay(QTextBrowser):
         self._stream_translation = ""
         self._stream_anchor_href = ""
         self._stream_index = 0
+        # 重绘时只恢复最后一次的位置。窗口销毁时 Qt 会同时撤销尚未触发的回调。
+        self._scroll_position: int | None = None
+        self._scroll_timer = QTimer(self)
+        self._scroll_timer.setSingleShot(True)
+        self._scroll_timer.timeout.connect(self._restore_scroll)
         self._stream_timer = QTimer(self)
         self._stream_timer.timeout.connect(self._stream_next_character)  # noqa
 
@@ -106,16 +111,17 @@ class ChatDisplay(QTextBrowser):
 
         self.setHtml("<br><br>".join(html_parts))
 
-        if not preserve_scroll:
-            QTimer.singleShot(10, lambda: scroll_bar.setValue(scroll_bar.maximum()))
-            return
-        if was_at_bottom:
-            QTimer.singleShot(10, lambda: scroll_bar.setValue(scroll_bar.maximum()))
-        else:
-            QTimer.singleShot(10, lambda: scroll_bar.setValue(saved_position))
+        self._scroll_position = saved_position if preserve_scroll and not was_at_bottom else None
+        self._scroll_timer.start(10)
+
+    def _restore_scroll(self) -> None:
+        """在文档布局完成后恢复阅读位置，跟随底部时使用最新的滚动范围。"""
+        bar = self.verticalScrollBar()
+        bar.setValue(bar.maximum() if self._scroll_position is None else self._scroll_position)
 
     def clear_chat(self) -> None:
         """清空聊天显示内容及所有显示层缓存状态。"""
+        self._scroll_timer.stop()
         self._stop_stream(clear_buffer=True)
         self._message_meta_by_index.clear()
         self._feedback_message_indices.clear()
