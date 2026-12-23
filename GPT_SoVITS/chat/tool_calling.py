@@ -136,6 +136,8 @@ class ToolRegistry:
     """
     def __init__(self) -> None:
         self._tools: Dict[str, RegisteredTool] = {}
+        # 只在按轮次构造的覆盖表上持有，不复制到常驻工具表。
+        self.theater_session = None
 
     def register_tool(
         self,
@@ -359,7 +361,25 @@ class ToolCallingAgentRuntime:
                 pass
         return str(response)
 
-    def run(
+    def run(self, model, messages, llm_kwargs=None, on_interim_message=None, tool_overlay=None,
+            include_base_tools=True, enabled_general_tools=None, web_backend=None) -> AgentRunResult:
+        """运行一轮对话，确保网络中断、轮数耗尽等出口也会收回未使用的交稿权限。"""
+        session = self._theater_session(tool_overlay, include_base_tools)
+        try:
+            return self._run_loop(model, messages, llm_kwargs, on_interim_message, tool_overlay,
+                                  include_base_tools, enabled_general_tools, web_backend)
+        finally:
+            if session and session.submission and session.submission.result is None:
+                session.submission.fail("创作已停止，未保存剧本。" if session.cancelled()
+                                        else "本轮未完成交稿，未保存剧本。")
+
+    def _theater_session(self, overlay, include_base):
+        """优先使用桌面的本轮覆盖表，独立构造工具运行时也可直接使用本轮注册表。"""
+        if overlay is not None and overlay.theater_session is not None:
+            return overlay.theater_session
+        return self.tool_registry.theater_session if include_base else None
+
+    def _run_loop(
         self,
         model: str,
         messages: List[Dict[str, Any]],
@@ -387,6 +407,7 @@ class ToolCallingAgentRuntime:
         """
         # history 会在工具循环中不断追加 assistant/tool 消息，形成完整闭环上下文。
         # 这是一个 Agent 工具调用主循环（ReAct 模式的简化），不断询问 LLM，直到 LLM 不再输出 tool_calls 为止，或达到最大循环次数。
+        session = self._theater_session(tool_overlay, include_base_tools)
         history: List[Dict[str, Any]] = list(messages)
         tool_rounds = 0
         tool_errors = 0
@@ -417,13 +438,31 @@ class ToolCallingAgentRuntime:
             if tool_errors >= self.max_tool_errors:
                 break
 
-            # 调用模型
-            response = self._call_llm(
-                model=model,
-                messages=history,
-                llm_kwargs=llm_kwargs or {},
-                tool_registry=active_registry,
-            )
+            # 在模型请求前冻结权限，避免同一响应先申请再夹带未经用户核对的旧稿。
+            submission = session.submission if session else None
+            writing = submission is not None and not submission.used
+            registry = active_registry
+            options = dict(llm_kwargs or {})
+            if session and session.cancelled():
+                from llm.errors import LLMError
+                raise LLMError("cancelled", "对话已停止")
+            if writing:
+                registry = _submission_registry(submission)
+                options.update(timeout=submission.service.config.timeout, max_tokens=16384)
+                # 交稿正文绝不能像普通回复一样提前流入语音队列。
+                options.pop("on_first_segment", None)
+                options.pop("discard_first_segment", None)
+            try:
+                response = self._call_llm(model=model, messages=history, llm_kwargs=options,
+                                          tool_registry=registry)
+            except Exception as exc:
+                if writing and not session.cancelled():
+                    timed_out = isinstance(exc, TimeoutError) or getattr(exc, "code", "") == "timeout"
+                    if getattr(exc, "code", "") == "invalid_submission":
+                        submission.fail(str(exc))
+                    else:
+                        submission.fail("编写台词超时，未保存剧本。" if timed_out else "编写台词失败，未保存剧本。")
+                raise
             #print("LLM原始响应内容：\n" + self._serialize_response(response) + "\n--- 以上是完整响应内容 ---")
             parsed = self._parse_llm_response(response)
             # 如果之前的“过渡台词（期间文本）”语音仍在播放，而下一轮模型响应已经到达，
@@ -435,6 +474,10 @@ class ToolCallingAgentRuntime:
 
             # 解析所有模型返回的工具调用，并筛选可见的内容
             tool_calls = parsed.get("tool_calls", [])
+            if writing and (len(tool_calls) != 1 or tool_calls[0].name != "submit_theater_script"):
+                from llm.errors import LLMError
+                failure = submission.fail("角色没有按要求单独交稿，未保存剧本。")
+                raise LLMError("invalid_submission", failure["message"])
             visible_tool_calls = [
                 call
                 for call in tool_calls
@@ -520,23 +563,45 @@ class ToolCallingAgentRuntime:
                 if not is_hidden:
                     round_has_visible_tool = True
                 # 抽签窗口属于强交互型 UI，优先等待过渡文本播报完成后再弹出，避免体验割裂。
-                if call.name == "start_lottery" and pending_interim_future is not None:
+                applying = session and call.name in ("create_theater_script", "continue_theater_script") and not is_hidden
+                if (applying or call.name == "start_lottery") and pending_interim_future is not None:
                     pending_interim_future.result()
                     pending_interim_future = None
 
                 started_at = time.time()
                 started_perf = time.perf_counter()
                 # 实际进行一个调用
-                execution_result = active_registry.execute(call)
+                if applying and not session.requested:
+                    session.call_id = call.tool_call_id
+                    session.report("等待确认创作设定…")
+                execution_result = registry.execute(call)
                 ok = execution_result.execution_succeeded
                 tool_output = execution_result.model_content
+                # 阅读正文只供本轮模型使用。保存的工具结果、详情和调试记录都只保留剧本概要。
+                recorded_output = tool_output
+                if ok and (applying or (call.name == "list_theater_scripts" and call.arguments.get("chat_id"))):
+                    summary = json.loads(tool_output)
+                    summary.pop("lines", None)
+                    summary.pop("writing_brief", None)
+                    recorded_output = json.dumps(summary, ensure_ascii=False)
+                    if applying:
+                        ok = bool(summary.get("ok"))
+                        if not ok and session.call_id == call.tool_call_id:
+                            session.report(summary["message"], summary)
+                elif applying and session.call_id == call.tool_call_id:
+                    failure = {"ok": False, "message": "创作申请处理失败，未保存剧本。"}
+                    session.report(failure["message"], failure)
+                    tool_output = recorded_output = json.dumps(failure, ensure_ascii=False)
+                if writing:
+                    ok = bool(submission.result and submission.result["ok"])
                 duration_sec = max(0.0, time.perf_counter() - started_perf)
                 if not ok:
                     tool_errors += 1
                     if not is_hidden:
                         visible_tool_errors += 1
 
-                if not is_hidden:
+                # 交稿与申请共用一条展示记录，进度与终态由申请实时推送。
+                if not is_hidden and not (applying and session.call_id == call.tool_call_id):
                     tool_execution_records.append(
                         {
                             "tool_call_id": call.tool_call_id,
@@ -545,8 +610,9 @@ class ToolCallingAgentRuntime:
                             "ok": ok,
                             "duration_sec": round(duration_sec, 3),
                             "started_at": int(started_at),
-                            "result_content": execution_result.display_content or "",
-                            "raw_result_content": tool_output[:12000],
+                            "result_content": (json.loads(recorded_output).get("message", "") if applying
+                                               else execution_result.display_content or ""),
+                            "raw_result_content": recorded_output[:12000],
                         }
                     )
 
@@ -555,16 +621,16 @@ class ToolCallingAgentRuntime:
                     + self._safe_json_dumps(
                         {
                             "name": call.name,
-                            "arguments": call.arguments,
+                            "arguments": {} if call.name == "submit_theater_script" else call.arguments,
                             "ok": ok,
-                            "content": tool_output,
+                            "content": recorded_output,
                         }
                     )
                 )
 
                 if self.on_tool_result is not None:
                     self.on_tool_result({"tool_call_id": call.tool_call_id, "tool_name": call.name,
-                                         "content": tool_output, "ok": ok})
+                                         "content": recorded_output, "ok": ok})
                 history.append(
                     {
                         "role": "tool",
@@ -616,7 +682,14 @@ class ToolCallingAgentRuntime:
         }
         kwargs.update(llm_kwargs)
         # 只输出本轮请求摘要，不打印完整聊天历史，避免刷屏。
-        messages_tail = messages[-2:] if len(messages) > 2 else messages
+        # 请求预览可能写入日志，只在副本上隐藏剧本内容，保留实际发给模型的消息。
+        messages_tail = [
+            {"role": msg.get("role"), "content": "（本轮剧本资料已省略）"}
+            if (msg.get("name") in {"list_theater_scripts", "create_theater_script", "continue_theater_script"}
+                or any(c.get("function", {}).get("name") == "submit_theater_script"
+                       for c in msg.get("tool_calls") or [] if isinstance(c, dict))) else msg
+            for msg in messages[-2:]
+        ]
         request_preview = {
             "model": kwargs.get("model"),
             "tool_choice": kwargs.get("tool_choice"),
@@ -1004,6 +1077,67 @@ def register_reminder_tool(
         },
         handler=_set_reminder_handler
     )
+
+
+def _theater_schema(properties: dict, required=()) -> dict:
+    """声明普通工具参数，所有创作偏好都允许用户在表单里补充。"""
+    return dict(type="object", properties=properties, required=list(required), additionalProperties=False)
+
+
+def _theater_query_display(result: dict) -> str:
+    """详情只展示查询摘要，正文仅交给本轮模型阅读。"""
+    if "lines" in result:
+        return f"已读取《{result['title']}》共 {result['line_count']} 句"
+    return f"共找到 {result['total']} 篇剧本，本页 {len(result['scripts'])} 篇"
+
+
+def register_theater_tools(registry: ToolRegistry, session) -> None:
+    """向本轮工具表加入检索和两个申请入口，保持用户菜单的过滤规则。"""
+    from .theater_tools import LIST, CREATE, CONTINUE
+    from theater_generation.types import LENGTH_RANGES
+
+    registry.theater_session = session
+    text = {"type": "string"}
+    registry.register_tool(LIST, "检索小剧场剧本。可按标题或角色筛选，每页 10 篇。"
+                           "传 chat_id 时只读取该剧本正文。不要猜测 ID。",
+                           _theater_schema({"title": text, "character": text,
+                                    "page": {"type": "integer", "minimum": 1}, "chat_id": text}),
+                           session.query, display_formatter=_theater_query_display)
+    actors = "、".join(f"{key}={c.character_name}" for key, c in session.characters.items())
+    direction_labels = "、".join(f"{key}={spec['label']}" for key, spec in session.directions.items())
+    fields = dict(premise={"type": "string", "description": "本次剧情构想或续写要求"},
+                  direction={"type": "string", "enum": list(session.directions), "description": direction_labels},
+                  length={"type": "string", "enum": list(LENGTH_RANGES)},
+                  sakiko_form={"type": "string", "enum": ["black", "white"]})
+    roster = {"type": "array", "items": text, "description": "已安装角色 ID：" + actors}
+    hint = ("用户有意创作或续写小剧场时调用。"
+            "尽量预填，缺项留给用户填表单。每轮只申请一篇，要求多篇时先问从哪篇开始。"
+            "普通闲聊或讲故事无需调用。同意后由你在下一次请求中亲自交稿，保存成功后再告知用户。")
+    registry.register_tool(CREATE, "申请新建小剧场，按提及顺序填写参演角色。" + hint,
+                           _theater_schema(dict(fields, characters=roster, title=text)), session.create)
+    registry.register_tool(CONTINUE, "申请续写指定剧本，仅填写新增角色。" + hint,
+                           _theater_schema(dict(fields, chat_id=text, add_characters=roster), ["chat_id"]),
+                           session.extend)
+
+
+def _submission_registry(submission) -> ToolRegistry:
+    """本次写稿请求仅声明交稿工具。目标和表单设置都不能通过工具参数更改。"""
+    from emotion_enum import EMOTION_LABELS_ZH
+    from .theater_submission import SUBMIT
+
+    registry = ToolRegistry()
+    text = {"type": "string"}
+    ids = [role.character_id for role in submission.answer.request.roles]
+    line = _theater_schema(dict(
+        speaker_id={"type": "string", "enum": ids + [""]}, text=text, translation=text,
+        emotion={"type": "string", "enum": list(EMOTION_LABELS_ZH)},
+        muted={"type": "boolean"}, stage_note=text),
+        ["speaker_id", "text", "translation", "emotion", "muted"])
+    params = _theater_schema(dict(lines={"type": "array", "items": line, "minItems": 1},
+                                  summary={"type": "string", "description": "本次剧情简短摘要，不含台词全文"}),
+                             ["lines", "summary"])
+    registry.register_tool(SUBMIT, "仅交本次新增台词和剧情摘要，旁白用空 ID 并静音。", params, submission.submit)
+    return registry
 
 
 def register_lottery_tool(

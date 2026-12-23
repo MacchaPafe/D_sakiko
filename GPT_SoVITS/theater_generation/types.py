@@ -13,6 +13,19 @@ LENGTH_RANGES = {"short": (13, 17), "standard": (18, 23), "long": (28, 35)}
 
 
 @dataclass(frozen=True)
+class CreationDraft:
+    """主聊天的表单预填值。新建提供候选名单，续写只提供希望追加的角色。"""
+
+    mode: Literal["create", "continue"]
+    characters: tuple[str, ...] = ()
+    title: str = ""
+    idea: str = ""
+    direction_id: str = ""
+    length: Optional[LengthTier] = None
+    sakiko_form: Optional[Literal["white", "black"]] = None
+
+
+@dataclass(frozen=True)
 class RoleSpec:
     """保存单个角色在本次生成中的人设、互动要求、模型路径和语音可用性。"""
 
@@ -49,6 +62,8 @@ class ScriptRequest:
     enable_v3_performance: bool = True
     sakiko_form: Optional[Literal["white", "black"]] = None
     legacy_ids: dict[str, str] = field(default_factory=dict)
+    # 仅在提交时写入副本。未提供标题的旧调用方继续沿用存档标题。
+    title: str = ""
 
 
 @dataclass

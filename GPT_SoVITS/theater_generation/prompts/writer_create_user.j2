@@ -16,4 +16,4 @@
 ### 篇幅与输出要求
 - 本次目标总句数：**{{ target_min }} ~ {{ target_max }} 句**（同一角色的连续短句与旁白均各自计为 1 句）。
 - 请确保故事有清晰的情绪或事件推进，并在目标篇幅内完成自然收束，不要写到一半戛然而止。
-- 现在直接输出合法的 JSON 数组。
+{% if submission | default(false) %}- 现在仅调用一次 submit_theater_script 提交本次台词。{% else %}- 现在直接输出合法的 JSON 数组。{% endif %}

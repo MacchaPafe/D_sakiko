@@ -77,13 +77,17 @@ class Pipeline:
             self.progress(StageProgressEvent(self.stage, "skipped" if cancelled else "failed", message))
         return GenerationOutcome(False, error=message, cancelled=cancelled, llm_results=self.client.results)
 
-    def write(self, session) -> DirectorState:
-        """先完成编剧和身份补全，新增演员必须在两个导演收集上下文之前生效。"""
-        self.emit("writer", "running", "正在构思台词")
-        raw = write_lines(session, self.client)
+    def prepare_script(self, session, submitted_lines=None) -> DirectorState:
+        """两种编剧入口共用标准化和动作分批，交稿模式不请求独立编剧。"""
+        external = submitted_lines is not None
+        if external:
+            raw = submitted_lines
+        else:
+            self.emit("writer", "running", "正在构思台词")
+            raw = write_lines(session, self.client)
         self.emit("normalize", "running", "正在核对说话人")
         try:
-            script = session.normalize(raw)
+            script = session.normalize(raw, confirmed_cast=external)
         except ValueError:
             # 进度页将身份核对归在编剧节点，不能把缺字段的台词标记为编剧成功。
             self.stage = "writer"
@@ -180,9 +184,9 @@ class Pipeline:
         self.emit("validator", "done", "剧本校验完成")
         return outcome
 
-    def run(self, session, on_preview=None) -> GenerationOutcome:
+    def run(self, session, on_preview=None, *, submitted_lines=None) -> GenerationOutcome:
         """执行编剧、标准化、两个导演及最终校验，未开启的动作阶段不发请求。"""
-        state = self.write(session)
+        state = self.prepare_script(session, submitted_lines)
         if on_preview:
             # 只交付阅读所需的不可变文本，不暴露待编排的台词字典或导演备注。
             on_preview(tuple((line["character_name"], line["translation"] or line["text"])

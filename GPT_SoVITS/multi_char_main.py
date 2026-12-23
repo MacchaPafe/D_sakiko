@@ -31,7 +31,7 @@ import uuid
 
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLineEdit, QTextBrowser, QPushButton, QDesktopWidget, QHBoxLayout, \
     QFileDialog, QGridLayout, QScrollArea, QApplication, QLabel, QGroupBox, QDialog, QMessageBox, QMenu, QFormLayout, QDialogButtonBox, \
-    QToolButton, QStyle, QSlider, QListWidget, QListWidgetItem, QInputDialog, QComboBox, QTextEdit, QListView, QStyledItemDelegate, QCheckBox, QButtonGroup
+    QToolButton, QStyle, QSlider, QListWidget, QListWidgetItem, QInputDialog, QComboBox, QListView, QStyledItemDelegate, QCheckBox, QButtonGroup
 
 from PyQt5.QtGui import QCloseEvent, QFontDatabase, QFont, QIcon, QTextCursor, QPalette
 
@@ -614,7 +614,7 @@ class NewTheaterChatDialog(QDialog):
         self.character_list = character_list
 
         screen = QDesktopWidget().screenGeometry()
-        self.resize(int(screen.width() * 0.28), int(screen.height() * 0.34))
+        self.setMinimumWidth(int(screen.width() * 0.28))
 
         layout = QVBoxLayout(self)
 
@@ -641,14 +641,10 @@ class NewTheaterChatDialog(QDialog):
         if self.char_1_combo.count() > 1:
             self.char_1_combo.setCurrentIndex(1)
 
-        self.scene_edit = QTextEdit()
-        self.scene_edit.setPlaceholderText("请输入本次小剧场的场景设定（可选）")
-        self.scene_edit.setMinimumHeight(int(screen.height() * 0.11))
-
-        form.addRow("对话名称", self.chat_name_edit)
+        # 空档只记录标题和基础角色，创作灵感统一在生成表单填写。
+        form.addRow("剧本标题", self.chat_name_edit)
         form.addRow("角色 A", self.char_0_combo)
         form.addRow("角色 B", self.char_1_combo)
-        form.addRow("场景设定", self.scene_edit)
         layout.addLayout(form)
 
         button_box = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
@@ -667,14 +663,13 @@ class NewTheaterChatDialog(QDialog):
         self.accept()
 
     def get_payload(self):
+        """仅返回标题和基础双人，空档不再从旧窗口接收灵感。"""
         char_0 = self.char_0_combo.currentText()
         char_1 = self.char_1_combo.currentText()
-        scene = self.scene_edit.toPlainText().strip()
         name = self.chat_name_edit.text().strip() or f"{char_0}与{char_1}的对话"
         return {
             "name": name,
             "characters": [char_0, char_1],
-            "scene": scene,
         }
 
 
@@ -1038,6 +1033,7 @@ class ViewerGUI(QWidget):
                  to_live2d_change_character_queue,
                  tell_qt_this_turn_finish_queue,
                  playback_idle_value=None,
+                 startup_target=None,
                  ):
         """构建小剧场控制台、消息通道及共享舞台编排入口。"""
         super().__init__()
@@ -1136,6 +1132,8 @@ class ViewerGUI(QWidget):
 
         self.play_bgm_btn=create_tool_btn("播放/暂停bgm",self.toggle_bgm)
         self.play_bgm_btn.setIcon(QIcon('./icons/music.png'))
+        self.btn_refresh = create_tool_btn("刷新剧本列表", self.refresh_theater_scripts)
+        self.btn_refresh.setIcon(QIcon("./icons/refresh.svg"))
         self.btn_save = create_tool_btn( "保存对话记录", self.save_history_data)
         self.btn_save.setIcon(QIcon('./icons/save.png'))
         self.btn_settings = create_tool_btn( "设置", self.open_settings_dialog)
@@ -1148,6 +1146,7 @@ class ViewerGUI(QWidget):
         # 布局：左边是消息框，中间弹簧，右边是三个按钮
         self.top_layout.addWidget(self.messages_box,1)
         self.top_layout.addWidget(self.play_bgm_btn,0)
+        self.top_layout.addWidget(self.btn_refresh,0)
         self.top_layout.addWidget(self.btn_save,0)
         self.top_layout.addWidget(self.btn_settings,0)
         self.top_layout.addWidget(self.btn_toggle_chat_panel,0)
@@ -1253,7 +1252,12 @@ class ViewerGUI(QWidget):
         self.current_chat: Optional[Chat] = None
         self.sakiko_state=True  #黑祥
         self.settings_dialog: Optional[SettingsDialog] = None
-        self.ensure_theater_chat_exists()
+        self.startup_status = None
+        if startup_target:
+            from ui_small_theater.archive_sync import locate
+            self.startup_status = locate(self, startup_target)
+        if self.current_chat is None:
+            self.ensure_theater_chat_exists()
         if self.current_chat is not None:
             self.sakiko_state = self.current_chat.get_character_form() == "black"
         self.refresh_chat_list()
@@ -1289,6 +1293,11 @@ class ViewerGUI(QWidget):
 
         self.update_chat_panel_toggle_button()
         self.update_script_button_visibility()
+
+    def refresh_theater_scripts(self):
+        """手动检查来自主聊天的新剧本，忙碌时延后刷新。"""
+        if hasattr(self, "archive_sync"):
+            self.archive_sync.refresh()
 
     def update_chat_panel_toggle_button(self) -> None:
         """同步更新右侧面板显隐按钮的图标与提示文案。"""
@@ -1521,21 +1530,24 @@ class ViewerGUI(QWidget):
         self.messages_box.setText("已重命名当前对话")
 
     def create_new_chat(self) -> None:
+        """保留直接创建空档的手写入口，和生成表单共享新剧本重名规则。"""
         if getattr(self, "_audio_fill", None) is not None:
             return
         dialog = NewTheaterChatDialog(self.character_list, self)
         if dialog.exec_() != QDialog.Accepted:
             return
 
+        from chat.theater_script_store import unique_script_title
+
         payload = dialog.get_payload()
+        titles = {chat.name for chat in self.chat_manager.chat_list if chat.type == ChatType.SMALL_THEATER}
         new_chat = Chat(
-            name=payload["name"],
+            name=unique_script_title(payload["name"], titles),
             prompt_generator=SmallTheaterPromptGenerator(payload["characters"]),
             type_=ChatType.SMALL_THEATER,
-            start_message=payload["scene"],
+            start_message="",
             message_list=[]
         )
-        new_chat.update_theater_meta({"situation": payload["scene"]})
         theater = new_chat.get_theater_meta()
         for setting, name in zip((theater.character_0, theater.character_1), payload["characters"]):
             character = self._find_character_by_name(name)
@@ -1544,7 +1556,7 @@ class ViewerGUI(QWidget):
         self.chat_manager.chat_list.append(new_chat)
         self.switch_chat(new_chat)
         self.refresh_chat_list()
-        self.messages_box.setText(f"已创建新对话：{payload['name']}")
+        self.messages_box.setText(f"已创建新对话：{new_chat.name}")
         # 在创建/删除/改变对话顺序后，都自动保存一次
         if not self._save_chat():
             return
@@ -3070,6 +3082,9 @@ if __name__ == "__main__":
     app = QApplication(sys.argv)
     app.setWindowIcon(application_icon())
 
+    from ui_qt.theater_link import startup_target, MESSAGES
+    from ui_small_theater.archive_sync import ArchiveSync, TheaterServer
+    initial_target = startup_target(sys.argv)
     window = ViewerGUI(
         get_char_attr.character_class_list,
         message_queue,
@@ -3078,7 +3093,10 @@ if __name__ == "__main__":
         change_char_queue,
         tell_qt_this_turn_finish_queue,
         playback_idle_value,
+        startup_target=initial_target,
     )
+    window.archive_sync = ArchiveSync(window)
+    window.theater_server = TheaterServer(window.archive_sync, initial_target, window.startup_status)
     font_path = os.path.join(project_root, "font", "msyh.ttc")
     font_id = QFontDatabase.addApplicationFont(os.path.abspath(font_path))  # 设置字体
     # 在成功加载后才使用该字体
@@ -3106,6 +3124,12 @@ if __name__ == "__main__":
     stage_monitor.timeout.connect(check_stage_process)
     stage_monitor.start(1000)
     window.show()
+    if initial_target:
+        if window.startup_status != "ok":
+            window.handle_messages(MESSAGES[window.startup_status])
+        else:
+            # 窗口显示并完成首次布局后，长剧本也要把新增首句滚入可见区域。
+            QTimer.singleShot(0, lambda: window._playback_highlight.apply(scroll=True))
     app.exec_()
 
     # 开始清理

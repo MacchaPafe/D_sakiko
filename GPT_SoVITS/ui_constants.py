@@ -19,6 +19,9 @@ tool_name_chi_mapping={
     "get_current_datetime":"获取当前日期和时间",
     "get_system_hardware_status":"获取系统硬件状态",
     "start_lottery":"抽签",
+    "list_theater_scripts": "查询小剧场",
+    "create_theater_script": "新建小剧场",
+    "continue_theater_script": "续写小剧场",
     "fetch_all_live2d_models":"获取角色所有模型",
 }
 

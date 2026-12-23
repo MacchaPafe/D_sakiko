@@ -9,7 +9,7 @@ from urllib.parse import quote, unquote
 from dataclasses import dataclass
 
 from PyQt5.QtCore import QTimer, QUrl, pyqtSignal
-from PyQt5.QtGui import QColor, QContextMenuEvent, QDesktopServices, QImageReader, QTextCharFormat, QTextCursor
+from PyQt5.QtGui import QColor, QFont, QContextMenuEvent, QDesktopServices, QImageReader, QTextCharFormat, QTextCursor
 from PyQt5.QtWidgets import QAction, QTextBrowser, QWidget
 
 from chat.attachments import resolve_attachment_path
@@ -42,6 +42,7 @@ class ChatDisplay(QTextBrowser):
     regenerateAudioRequested = pyqtSignal(int)
     forkChatRequested = pyqtSignal(int)
     toolCallClicked = pyqtSignal(str)
+    theaterOpenClicked = pyqtSignal(str)
     audioLinkClicked = pyqtSignal(QUrl)
     streamFinished = pyqtSignal()
 
@@ -157,13 +158,38 @@ class ChatDisplay(QTextBrowser):
         *,
         status: str = "running",
         duration_sec: float = 0.0,
+        theater_link: bool = False,
     ) -> None:
-        """追加一条工具调用状态行。"""
+        """同一申请的进度原地更新，只有首次展示时才追加状态行。"""
+        if text and self.replace_tool_status(tool_call_id, text, theater_link):
+            return
         self.finish_stream_now()
         self.append(self._render_tool_status_html(
             tool_call_id,
-            text if text is not None else self._tool_status_text(status, duration_sec),
+            text if text is not None else self._tool_status_text(status, duration_sec), theater_link,
         ))
+
+    def replace_tool_status(self, tool_call_id: str, text: str, theater_link=False) -> bool:
+        """按链接定位状态文字，保留原字符样式、点击目标及其后已经显示的台词。"""
+        block = self.document().lastBlock()
+        while block.isValid():
+            fragments = block.begin()
+            while not fragments.atEnd():
+                fragment = fragments.fragment()
+                if fragment.isValid() and fragment.charFormat().anchorHref() == "toolcall:" + tool_call_id:
+                    cursor = QTextCursor(self.document())
+                    cursor.setPosition(fragment.position())
+                    cursor.setPosition(fragment.position() + fragment.length(), QTextCursor.KeepAnchor)
+                    style = fragment.charFormat()
+                    if theater_link:
+                        style.setFontWeight(QFont.Bold)
+                    cursor.insertText(text, style)
+                    if theater_link and not self._has_open_link(block, tool_call_id):
+                        cursor.insertHtml(self._theater_link_html(tool_call_id))
+                    return True
+                fragments += 1
+            block = block.previous()
+        return False
 
     def append_context_compaction_notice(self, text: str) -> None:
         """在聊天文档末尾追加一条不绑定消息索引的上下文压缩提示。"""
@@ -535,13 +561,17 @@ class ChatDisplay(QTextBrowser):
 
     def _render_tool_record_html(self, record: dict[str, object]) -> str:
         """将持久化的工具调用记录渲染成 HTML。"""
-        return self._render_tool_status_html(str(record.get("tool_call_id") or ""), self.tool_record_status(record))
+        from ui_qt.theater_link import saved_target
+        return self._render_tool_status_html(str(record.get("tool_call_id") or ""),
+                                             self.tool_record_status(record), bool(saved_target(record)))
 
     @staticmethod
     def tool_record_status(record: dict[str, object]) -> str:
         """为实时与历史记录生成一致的工具状态行。"""
         from ui_constants import tool_name_chi_mapping
         name = str(record.get("tool_name") or "")
+        if name in {"create_theater_script", "continue_theater_script"} and record.get("result_content"):
+            return str(record["result_content"]).splitlines()[0]
         if record.get("ok") is False:
             return f"<{tool_name_chi_mapping.get(name, name)}失败>"
         if name in {"read_url", "web_search", "deepseek_web_search", "deepseek_read_url", "deepseek_citations"} and record.get("status") == "completed":
@@ -609,19 +639,38 @@ class ChatDisplay(QTextBrowser):
         height = max(1, int(image_size.height() * scale))
         return f'width="{width}" height="{height}"'
 
-    def _render_tool_status_html(self, tool_call_id: str, text: str) -> str:
+    @staticmethod
+    def _has_open_link(block, call_id):
+        """避免重复终态通知或历史重绘给同一条状态追加多个打开链接。"""
+        fragments = block.begin()
+        while not fragments.atEnd():
+            if fragments.fragment().charFormat().anchorHref() == "theater:" + quote(call_id, safe=""):
+                return True
+            fragments += 1
+        return False
+
+    def _theater_link_html(self, call_id):
+        """链接只携带本地工具调用 ID，实际定位目标从存档记录中读取。"""
+        return (f'　<a href="theater:{quote(call_id, safe="")}" '
+                f'style="color: {self._theme_palette.text_accent}; text-decoration: underline;">'
+                '打开小剧场体验 ↗</a>')
+
+    def _render_tool_status_html(self, tool_call_id: str, text: str, theater_link=False) -> str:
         """根据工具调用 ID 和展示文本生成状态行 HTML。"""
         safe_text = html.escape(text)
         style = (
             f"color: {self._theme_palette.text_secondary}; "
             "font-size: normal; font-style: normal;"
         )
+        if theater_link:
+            style += "font-weight: bold;"
+        link = self._theater_link_html(tool_call_id) if theater_link else ""
         safe_tool_call_id = html.escape(tool_call_id, quote=True)
         return (
             f'<div style="margin-top: 0px; margin-bottom: 0px;">'
             f'<a href="toolcall:{safe_tool_call_id}" style="text-decoration: none;">'
             f'<span style="{style}">{safe_text}</span>'
-            f'</a>'
+            f'</a>{link}'
             f'</div>'
         )
 
@@ -717,6 +766,9 @@ class ChatDisplay(QTextBrowser):
             rating = url_text.split(":", 1)[1].split("?", 1)[0]
             if index is not None and rating in ("up", "down", "none"):
                 self.feedbackRequested.emit(index, rating)
+            return
+        if url_text.startswith("theater:"):
+            self.theaterOpenClicked.emit(unquote(url_text[len("theater:"):]))
             return
         if url_text.startswith("toolcall:"):
             self.toolCallClicked.emit(url_text[len("toolcall:"):])

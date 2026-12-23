@@ -558,6 +558,16 @@ class Timeline:
                    "extensions": {"usage": copy.deepcopy(getattr(result, "usage", {})),
                                   "diagnostics": list(getattr(result, "diagnostics", [])),
                                   "rawText": str(getattr(result, "text", ""))}}
+        if any(part.get("toolName") == "submit_theater_script" for part in parts):
+            # 供应商重放材料、推理和旧 JSON 正文也可能携带整篇稿件。
+            # 仅精简存档副本，本轮仍用原始响应完成原生工具回传。
+            message["parts"] = [part for part in parts if part["kind"] != "reasoning"]
+            for part in message["parts"]:
+                if part.get("toolName") == "submit_theater_script":
+                    part["arguments"] = {}
+                    part["protocol"] = {}
+            message["protocol"] = {"invalidated": True}
+            message["extensions"]["rawText"] = ""
         cast(list[dict[str, object]], turn["messages"]).append(message)
         self.seal_response(message)
         self.active_assistant_id = str(message["id"])
@@ -697,7 +707,7 @@ class Timeline:
         """从工具配对生成普通工具卡片；世界书工具始终保持隐藏。"""
         output = []
         entries = self.entries()
-        hidden = {"search_worldbook_lore", "search_character_memory", "query_character_relation"}
+        hidden = {"submit_theater_script", "search_worldbook_lore", "search_character_memory", "query_character_relation"}
         from llm.deepseek_chat import web_displays
         for turn in self.turns:
             indices = [index for index, entry in enumerate(entries) if entry[0] is turn]
@@ -718,6 +728,11 @@ class Timeline:
                 value = outcome.get("value", object_dict(outcome.get("problem")).get("message", ""))
                 indices = [index for index, entry in enumerate(entries) if entry[0] is turn]
                 raw.setdefault("message_index", indices[-1] if indices else -1)
+                # 申请工具的协议结果只表示表单已确认，最终创作结果保存在同一条展示记录中。
+                if (call.get("toolName") in {"create_theater_script", "continue_theater_script"}
+                        and raw.get("status") == "completed" and raw.get("raw_result_content")):
+                    output.append(raw)
+                    continue
                 raw.update(tool_call_id=message.get("callId"), tool_name=call.get("toolName", "unknown"),
                            arguments=copy.deepcopy(call.get("arguments", {})),
                            raw_result_content=str(value), ok=outcome.get("status") == "succeeded")

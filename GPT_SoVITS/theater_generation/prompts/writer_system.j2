@@ -26,8 +26,12 @@
 - **禁止强行科普背景**：不要让彼此熟悉的角色互相复述双方早已知晓的设定与过往。
 - **禁止说教式收尾**：不要在结尾强行升华主题、互相夸赞“我们真是最棒的伙伴”或总结大道理；用具体动作、一句余韵台词或自然留白收束即可。
 
+{% if submission | default(false) %}
+请将本次台词放入 submit_theater_script 的 lines 数组，另用 summary 简述剧情，勿将正文发到聊天区。
+{% else %}
 # Output Contract (Strict JSON)
 只输出一个合法的 JSON 数组，不要包含 Markdown 代码块（如 ```json）或任何额外解释文字。
+{% endif %}
 数组中每条对象字段如下：
 - `speaker_id`（必填，不可省略该键）：字符串，必须为参演角色的精确 `character_id`，或显式空字符串 `""`（代表静音旁白；不要使用 `null` 或 `"narrator"`）。
 - `text`（必填）：非空日语原文（旁白同样写日语）。

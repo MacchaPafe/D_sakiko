@@ -1276,7 +1276,9 @@ class DSLocalAndVoiceGen:
         if connection.base_url:
             request_kwargs["base_url"] = connection.base_url
         main_request = model in {"tool-runtime", "plain-runtime"}
-        if main_request and getattr(self, "_native_web_turn", False):
+        # 交稿请求只有临时工具，不能混入服务端网页搜索或读网页调用。
+        writing = any(tool.get("function", {}).get("name") == "submit_theater_script" for tool in tools or [])
+        if main_request and not writing and getattr(self, "_native_web_turn", False):
             if tools and options.get("thinking") == {"type": "disabled"}:
                 raise LLMError("unsupported_tools", TOOL_CONFLICT)
             tools = [*(tools or []), *({"type": kind} for kind in WEB_TOOLS)]
@@ -1311,6 +1313,10 @@ class DSLocalAndVoiceGen:
                     result.protocol["invalidated"] = True
                 if result.tool_calls:
                     result.diagnostics.append("工具调用来自旧版 JSON 正文协议，按本地统一结构回传。")
+            # 自由文本和混合调用都不是合法交稿，不能把可能包含全篇的原文先记到跨轮历史里。
+            if writing and (len(result.tool_calls) != 1 or
+                            result.tool_calls[0].get("function", {}).get("name") != "submit_theater_script"):
+                raise LLMError("invalid_submission", "角色没有按要求单独交稿，未保存剧本。")
             if result.tool_calls and observer is not None:
                 observer.on_retry()
             if turn_id and self.current_chat.turns:
@@ -1482,6 +1488,9 @@ class DSLocalAndVoiceGen:
         """
         通知 UI 当前对话轮次发生用户可见错误。
         """
+        if (chat_id, turn_id) == getattr(self, "_saved_theater_turn", None):
+            # 只改这次成功写盘后的收尾错误，完整异常仍由调用者写入日志。
+            message = "剧本已成功保存，但角色暂时未能完成回复。可点击「打开小剧场体验」查看。"
         dp2qt_queue.put({
             "type": "assistant_turn_error",
             "chat_id": chat_id,
@@ -2334,6 +2343,71 @@ class DSLocalAndVoiceGen:
         logger.warning("未知 legacy 命令：%s", legacy_command)
         return True
 
+    def _theater_status(self, queue, chat_id, turn_id, call_id, message, result):
+        """复用申请记录，只在终态更新存档。发送成功通知不依赖模型的收尾回复。"""
+        if result and result.get("saved"):
+            self._saved_theater_turn = (chat_id, turn_id)
+        chat = self.chat_manager.get_chat_by_id(chat_id)
+        if chat is None:
+            return
+        record = next((r for r in reversed(chat.get_tool_call_records()) if r.tool_call_id == call_id), None)
+        if record is None:
+            return
+        payload = record.to_dict()
+        if result is not None:
+            details = [message]
+            if result["ok"]:
+                details.extend(["阵容：" + "、".join(result["characters"]),
+                                f"新增 {result['added']} 句，共 {result['total']} 句",
+                                result["performance"]])
+                if result["degraded"]:
+                    details.append("使用默认编排：" + "、".join(result["degraded"]))
+            record.status = "completed"
+            record.updated_at = int(time.time())
+            record.duration_sec = result.get("duration_sec", max(0, record.updated_at - record.started_at))
+            details.append(f"耗时 {record.duration_sec:.1f} 秒")
+            record.result_content = "\n".join(details)
+            record.raw_result_content = json.dumps(result, ensure_ascii=False)
+            record.ok = result["ok"]
+            chat.update_tool_call_record(record)
+            payload = record.to_dict()
+        else:
+            payload["result_content"] = message
+        payload.update(chat_id=chat_id, turn_id=turn_id)
+        self._emit_tool_ui_event(queue, TOOL_CALL_UPDATE_EVENT_PREFIX, payload)
+        if result is not None:
+            # 正常返回还会写入内部交稿结果；此处也覆盖写稿请求中断、没有交稿的出口。
+            self.chat_manager.save()
+
+    def _turn_tool_overlay(self, worldbook, enabled, chat_id, turn_id, author, queue=None):
+        """给本轮叠加世界书及桌面小剧场工具，避免多次请求或不同会话共享确认状态。"""
+        registry = worldbook.build_registry() if worldbook is not None else None
+        confirm = getattr(self, "confirm_theater_creation", None)
+        if not confirm or not enabled.intersection({"list_theater_scripts", "create_theater_script",
+                                                    "continue_theater_script"}):
+            return registry
+        from chat.theater_tools import TheaterTools
+        from chat.tool_calling import ToolRegistry, register_theater_tools
+
+        from theater_generation.service import GenerationService
+
+        def service_factory():
+            """用户确认后才按小剧场超时冻结连接，沿用主程序的内置密钥来源。"""
+            return GenerationService.from_settings(self.d_sakiko_config, str(getattr(self, "model", "") or ""))
+
+        def status(call_id, message, result):
+            """将阶段通知路由回发起本次创作的会话。"""
+            if queue is not None:
+                self._theater_status(queue, chat_id, turn_id, call_id, message, result)
+
+        session = TheaterTools(chat_id, turn_id, author, self.character_list, confirm,
+                               lambda: self.is_turn_cancelled(chat_id, turn_id),
+                               service_factory=service_factory, on_status=status)
+        if registry is None:
+            registry = ToolRegistry()
+        register_theater_tools(registry, session)
+        return registry
+
     def text_generator(self,
                        text_queue,
                        is_audio_play_complete,
@@ -2344,6 +2418,7 @@ class DSLocalAndVoiceGen:
                        char_is_converted_queue,
                        change_char_queue,
                        AudioGenerator):
+        """处理主聊天消息，按轮次组装可用工具并将生成结果交给桌面界面和语音队列。"""
         import litellm
         # 允许静默丢弃部分参数（比如对 GPT-5 系列的推理模型，允许静默的丢弃温度设置）
         # 能力未知不能当作不支持；由统一请求层返回可处理的明确错误。
@@ -2723,10 +2798,8 @@ class DSLocalAndVoiceGen:
                             **preview_options,
                         },
                         on_interim_message=interim_callback,
-                        tool_overlay=(
-                            worldbook_tool_session.build_registry()
-                            if worldbook_tool_session is not None
-                            else None
+                        tool_overlay=self._turn_tool_overlay(
+                            worldbook_tool_session, enabled_tools_snapshot, active_chat_id, turn_id, character_name, dp2qt_queue
                         ),
                         include_base_tools=tool_calling_enabled,
                         enabled_general_tools=enabled_tools_snapshot,

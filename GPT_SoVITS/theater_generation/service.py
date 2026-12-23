@@ -33,9 +33,9 @@ class GenerationSession:
         """按新建、续写或局部重写模式生成编剧的系统消息和用户消息。"""
         return self.renderer.writer(self.context)
 
-    def normalize(self, lines: list[dict]) -> NormalizedScript:
+    def normalize(self, lines: list[dict], *, confirmed_cast: bool = False) -> NormalizedScript:
         """用本次请求的角色名单解析原始台词，供舞台与动作导演共用。"""
-        return normalize_speakers(lines, self.context.request)
+        return normalize_speakers(lines, self.context.request, confirmed_cast=confirmed_cast)
 
     def finalize(self, script: NormalizedScript, scenes: dict[int, dict],
                  performances: dict[int, dict]) -> GenerationOutcome:
@@ -85,15 +85,23 @@ class GenerationService:
         return Pipeline(client, self.catalog, progress)
 
     def _generate(self, request: ScriptRequest, *, cancel=None, on_progress=None,
-                  on_preview=None, on_request=None) -> GenerationOutcome:
+                  on_preview=None, on_request=None, submitted_lines=None) -> GenerationOutcome:
         """从请求快照启动管线，错误统一返回不可提交的结果。"""
         pipeline = self._pipeline(cancel, on_progress)
         pipeline.client.on_request = on_request
         try:
             pipeline.client.check()
-            return pipeline.run(GenerationSession.prepare(request, self.renderer), on_preview)
+            session = GenerationSession.prepare(request, self.renderer)
+            return pipeline.run(session, on_preview, submitted_lines=submitted_lines)
         except Exception as exc:
             return pipeline.failure(exc)
+
+    def direct_submitted_script(self, request: CreateScriptRequest | ContinueScriptRequest,
+                                lines: list[dict], **kwargs) -> GenerationOutcome:
+        """主聊天仅交本次新增台词。空交稿也必须走校验，不能回退到独立编剧。"""
+        if not isinstance(request, (CreateScriptRequest, ContinueScriptRequest)):
+            return GenerationOutcome(False, error="主聊天交稿仅支持新建或续写")
+        return self._generate(request, submitted_lines=lines if lines is not None else [], **kwargs)
 
     def create_script(self, request: CreateScriptRequest, **kwargs) -> GenerationOutcome:
         """全新生成或完全重写，返回整份新剧本，不直接覆盖存档。"""

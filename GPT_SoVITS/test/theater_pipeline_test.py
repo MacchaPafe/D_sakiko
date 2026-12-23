@@ -122,6 +122,32 @@ def test_writer_rejects_incomplete_or_wrong_json(offline, params, raw):
     assert offline.events[-1].status == "failed"
 
 
+@pytest.mark.parametrize("kind", [CreateScriptRequest, ContinueScriptRequest])
+def test_submitted_lines_use_both_directors_without_writer(offline, params, kind):
+    """外部交稿应保留备注、并行走两类导演，不重复请求编剧。"""
+    offline.answers[SCENE] = {"0": {"background": "bg00023.png"}}
+    offline.answers[PERFORMANCE] = {"0": {"motion": "a_nod", "expression": "a_smile"}}
+    lines = [line("a", stage_note="提到其他人 C"), line("")]
+    result = offline.service.direct_submitted_script(kind(**params), lines)
+    assert result.ok and offline.counts() == {SCENE: 1, PERFORMANCE: 1}
+    assert result.messages[0]["performance"]["motion"] == "a_nod"
+    assert result.messages[0]["scene_before"]["background"] == "bg00023.png"
+    assert result.messages[1]["muted"] and not result.added_character_ids
+    assert any("提到其他人 C" in call.messages[1]["content"] for call in offline.calls)
+
+
+@pytest.mark.parametrize("raw", [None, [], [line("c")], [line("未安装")], [line("A")],
+                                 [line(None)], [{"speaker": "a"}], [line("a"), line("d")],
+                                 [dict(line("a"), emotion="bad")], [dict(line(""), muted=False)],
+                                 [line("a", stage_note=123)], [dict(line("a"), translation="")]])
+def test_invalid_submission_never_starts_generation(offline, params, raw):
+    """无效交稿不能触发兜底编剧、自动加人或导演请求。"""
+    result = offline.service.direct_submitted_script(CreateScriptRequest(**params), raw)
+    assert not result.ok and not result.messages and not offline.calls
+    if raw:
+        assert f"第 {len(raw)} 句" in result.error
+
+
 def test_json_boundaries():
     """围栏与解释文字可以剥离，正文中的括号和转义字符不能干扰解析。"""
     data = [line("a", stage_note='[{}] "門"')]

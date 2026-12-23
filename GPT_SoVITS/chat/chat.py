@@ -2712,14 +2712,14 @@ class ChatManager:
                     )
                     return
                 if self.write_scope == ChatType.SMALL_THEATER:
-                    from .theater_script_store import merge_scripts
+                    from .theater_script_store import merge_scripts, sync_saved_fields
                     current = merge_scripts(latest, snapshot["chat_list"], self._theater_baseline)
                     write_document(target, latest)
                     # 写入成功后才推进基线。保留本地快照的指纹，避免把尚未刷新的外部改动当成已读。
                     self._theater_baseline = current
                     for chat, row in zip(self.chat_list, snapshot["chat_list"]):
                         if chat.type == ChatType.SMALL_THEATER:
-                            chat._timeline.data["revision"] = row.get("revision", 0)
+                            sync_saved_fields(chat, row)
                     self.storage_error = None
                     return
                 previous_revisions = {str(payload.get("id", "")): payload.get("revision", 0)

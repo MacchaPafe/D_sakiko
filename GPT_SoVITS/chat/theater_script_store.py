@@ -5,6 +5,7 @@ import hashlib
 import json
 import weakref
 from copy import deepcopy
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -13,8 +14,19 @@ from runtime.conversation_storage import conversation_lock, migrate_document, re
 from live2d_support.theater_cast import TheaterCast, theater_opening_names
 from theater_generation.types import (ContinueScriptRequest, CreateScriptRequest, GenerationOutcome,
                                       RewriteSegmentRequest, RoleSpec, ScriptRequest, StageState)
+from .archive import python_meta
 from .chat import Chat, ChatManager, ChatType, Message, SmallTheaterPromptGenerator
 from .chat_meta import TheaterCharacterMeta
+
+
+def unique_script_title(title: str, existing: set[str]) -> str:
+    """仅为新建剧本消除重名，既有剧本始终以 ID 定位。"""
+    if title not in existing:
+        return title
+    number = 2
+    while f"{title}（{number}）" in existing:
+        number += 1
+    return f"{title}（{number}）"
 
 
 class ScriptConflict(RuntimeError):
@@ -26,14 +38,29 @@ class ScriptConflict(RuntimeError):
 
 
 def fingerprint(payload: dict) -> str:
-    """旧版批量保存会递增无关会话的 revision，只比较实际内容。"""
+    """版本和排序时间均不属于剧本正文，单独变化不能导致编辑或配音写回冲突。"""
     content = {k: v for k, v in payload.items() if k != "revision"}
+    # 只复制时间戳所在的字典路径，避免复制整部剧本或改动调用方的快照。
+    meta = payload.get("meta", {})
+    extensions = meta.get("extensions", {})
+    settings = extensions.get("python", {})
+    if "theaterUpdatedAt" in settings:
+        filtered = {k: v for k, v in settings.items() if k != "theaterUpdatedAt"}
+        content["meta"] = dict(meta, extensions=dict(extensions, python=filtered))
     return hashlib.sha256(json.dumps(content, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
 
 
 def baseline(chats: list[Chat]) -> dict[str, str]:
     """按剧本 ID 记录本地内容指纹，供下次保存时识别新增、修改和删除。"""
     return {chat.chat_id: fingerprint(chat.to_dict()) for chat in chats if chat.type == ChatType.SMALL_THEATER}
+
+
+def sync_saved_fields(chat: Chat, row: dict) -> None:
+    """原子写盘成功后才同步版本和修改时间，避免失败时影响内存中的基线。"""
+    chat._timeline.data["revision"] = row.get("revision", 0)
+    stamp = python_meta(row).get("theaterUpdatedAt")
+    if stamp:
+        python_meta(chat._timeline.data)["theaterUpdatedAt"] = stamp
 
 
 def merge_scripts(latest: dict, local: list[dict], previous: dict[str, str]) -> dict[str, str]:
@@ -44,6 +71,8 @@ def merge_scripts(latest: dict, local: list[dict], previous: dict[str, str]) -> 
     if len(disk) != len(rows) or len(mine) != sum(row.get("mode") == "scripted-dialogue" for row in local):
         raise ValueError("存档中有重复的对话 ID，已停止写入")
     current = {key: fingerprint(row) for key, row in mine.items()}
+    # 同一次保存中的所有变更共用时间。未改变的剧本不更新时间，普通聊天写盘也不影响排序。
+    changed_at = datetime.now(timezone.utc).isoformat(timespec="microseconds")
     # 两次本地快照取并集才能发现删除。对没有本地改动的剧本，直接保留磁盘现状，
     # 包括另一端已删除该剧本的情况。
     for key in previous.keys() | current.keys():
@@ -63,6 +92,7 @@ def merge_scripts(latest: dict, local: list[dict], previous: dict[str, str]) -> 
         else:
             updated = mine[key]
             updated["revision"] = max(int((saved or {}).get("revision", 0)), int(updated.get("revision", 0))) + 1
+            python_meta(updated)["theaterUpdatedAt"] = changed_at
             disk[key] = updated
 
     # 仅主动调序时改动本地已知剧本的相对顺序；外部新增项保留原位置。
@@ -114,11 +144,13 @@ class ScriptEdit:
         if self.creating and kind is not CreateScriptRequest:
             raise ValueError("新建存档需要使用全新生成模式")
         missing = set(selected) - roster.characters.keys()
-        if missing - set(meta.extra_character_ids):
-            raise ValueError("开场及新增角色必须已安装")
+        unavailable = missing if self.creating else missing - set(meta.extra_character_ids)
+        if unavailable:
+            names = "、".join(roster.label(key) for key in selected if key in unavailable)
+            raise ValueError(f"开场及新增角色必须已安装，缺少：{names}")
         settings = dict(meta.extra_character_settings)
         # 开场两人沿用旧存档的独立字段，后续角色才从额外设定表中取值。
-        settings.update(zip(selected[:2], (meta.character_0, meta.character_1)))
+        settings.update(zip(roster.opening, (meta.character_0, meta.character_1)))
         installed = {}
         for key, character in roster.characters.items():
             setting = settings.get(key, TheaterCharacterMeta())
@@ -149,6 +181,9 @@ class ScriptEdit:
         if not outcome.ok or not outcome.messages:
             raise ValueError(outcome.error or "没有可保存的台词")
         draft = Chat.from_dict(deepcopy(self.original))
+        # 改名只发生在副本上，写盘失败、取消或冲突时不污染原剧本。
+        if request.title.strip():
+            draft.name = request.title.strip()
         messages = draft.message_list
         new = [Message.from_dict(row) for row in outcome.messages]
         if isinstance(request, CreateScriptRequest):
@@ -188,10 +223,11 @@ class ScriptEdit:
             meta.extra_character_settings[role.character_id] = role
         return SavedScript(draft, tuple(message.id for message in new))
 
-    def commit(self, manager: ChatManager, file: Path, request: ScriptRequest, outcome: GenerationOutcome) -> SavedScript:
+    def commit(self, manager: ChatManager, file: Path, request: ScriptRequest, outcome: GenerationOutcome,
+               *, cancelled=None) -> SavedScript:
         """提交本剧，返回应绑定的新实例及配音范围。主程序可使用独立的临时 manager。"""
         result = self._prepare(request, outcome)
-        return self._publish(manager, file, result)
+        return self._publish(manager, file, result, cancelled=cancelled)
 
     def commit_retry(self, manager: ChatManager, file: Path, ids: tuple[str, ...],
                      previous: GenerationOutcome, updated: GenerationOutcome) -> SavedScript:
@@ -228,12 +264,11 @@ class ScriptEdit:
             following.scene_before = deepcopy(updated.next_anchor_scene_before or original_scene)
         return self._publish(manager, file, SavedScript(draft, ids))
 
-    def _publish(self, manager: ChatManager, file: Path, result: SavedScript) -> SavedScript:
+    def _publish(self, manager: ChatManager, file: Path, result: SavedScript, *, cancelled=None) -> SavedScript:
         """普通生成和导演重试共用同一套锁、冲突检查及原子写入流程。"""
         draft = result.chat
         key = draft.chat_id
         target = Path(file).resolve()
-        payload = draft.to_dict()
         expected = fingerprint(self.original)
         with manager._save_lock, conversation_lock(target):
             if manager.storage_error:
@@ -254,10 +289,19 @@ class ScriptEdit:
                 else:
                     previous = {key: manager._theater_baseline.get(key, expected)}
             latest, _ = migrate_document(target, read_document(target))
+            if self.creating:
+                # 用户填写表单期间，另一个窗口也可能创建同名剧本。
+                titles = {row.get("title") for row in latest["chat_list"]
+                          if row.get("mode") == "scripted-dialogue"}
+                draft.name = unique_script_title(draft.name, titles)
+            payload = draft.to_dict()
             current = merge_scripts(latest, [payload], previous)
+            # 等待存档锁期间用户也能停止。原子替换开始后以真实落盘结果为准。
+            if cancelled is not None and cancelled():
+                raise InterruptedError("创作已停止，未保存剧本。")
             write_document(target, latest)
             # 至此原子替换已成功，才让界面和后续配音任务看到新的剧本实例。
-            draft._timeline.data["revision"] = payload.get("revision", 0)
+            sync_saved_fields(draft, payload)
             draft._timeline.storage_owner = weakref.ref(manager)
             if live is None:
                 manager.chat_list.append(draft)

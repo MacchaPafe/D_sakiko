@@ -30,12 +30,13 @@ class PromptRenderer:
             {"role": "user", "content": self.env.get_template(user + ".j2").render(**inputs)},
         ]
 
-    def writer(self, context: GenerationContext) -> list[dict[str, str]]:
+    def writer(self, context: GenerationContext, *, submission=False) -> list[dict[str, str]]:
         """选择对应模式的编剧模板，并在三人及以上时加入群像节奏引导。"""
         req = context.request
         direction = self.directions.by_id.get(req.direction_id, self.directions.by_id["free"])
         mode = WRITER_MODES[type(req)]
-        return self._pair("writer_system", f"writer_{mode}_user", context.writer_input,
+        return self._pair("writer_system", f"writer_{mode}_user", dict(context.writer_input, submission=submission),
+                          submission=submission,
                           direction_prompt=direction["prompt"], is_ensemble=len(req.roles) >= 3)
 
     def director(self, context: GenerationContext, script: NormalizedScript, assets: dict) -> list[dict[str, str]]:

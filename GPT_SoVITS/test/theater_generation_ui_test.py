@@ -14,6 +14,7 @@ from PyQt5.QtWidgets import QApplication, QLabel, QMessageBox, QPushButton, QTab
 
 from chat.chat import Chat, ChatManager, ChatType, Message, SmallTheaterPromptGenerator
 from live2d_support.theater_cast import TheaterCast
+from theater_generation.types import CreationDraft
 from ui_small_theater.generation import GenerationDialog
 
 
@@ -23,7 +24,7 @@ def app():
     return QApplication.instance() or QApplication([])
 
 
-def make_dialog(app, existing=True, line_count=4):
+def make_dialog(app, existing=True, line_count=4, draft=None):
     """用未安装模型的虚拟演员构建含可选场景行的剧本。"""
     names = ["甲", "乙", "丙", "丁", "戊"] + [f"长名称演员{i}" for i in range(15)]
     actors = [SimpleNamespace(character_folder_name=f"actor{i}", character_name=name, live2d_json=None,
@@ -35,7 +36,7 @@ def make_dialog(app, existing=True, line_count=4):
     chat = Chat("测试", SmallTheaterPromptGenerator(names[:2]), ChatType.SMALL_THEATER, message_list=lines)
     chat.meta.theater.direction_id = "band"
     roster = TheaterCast(chat, names[:2], actors, "screen")
-    dialog = GenerationDialog(None, roster, background="room.png", music=None)
+    dialog = GenerationDialog(None, roster, background="room.png", music=None, draft=draft)
     dialog.show()
     app.processEvents()
     return dialog
@@ -77,6 +78,8 @@ def test_progress_commit_modes(app, tmp_path, monkeypatch, mode, expected, first
     form = dialog.pages.currentWidget().widget()
     if mode == "rewrite":
         form.lines.selectRow(1)
+    assert form.title_edit.text() == "测试"
+    form.title_edit.setText("  排练室的雨  ")
     form.idea.setPlainText("排练室里")
     offline.delay["scene_director"] = .25
     dialog.submit.click()
@@ -90,6 +93,8 @@ def test_progress_commit_modes(app, tmp_path, monkeypatch, mode, expected, first
     saved = dialog.saved
     assert saved.chat is dialog.manager.chat_list[0]
     assert saved.chat.chat_id == dialog.roster.chat.chat_id
+    assert dialog.roster.chat.name == "测试"
+    assert saved.chat.name == ChatManager.load(dialog.archive).chat_list[0].name == "排练室的雨"
     messages = ChatManager.load(dialog.archive).chat_list[0].message_list
     assert len(messages) == expected
     assert tuple(m.id for m in messages[first:first + 2]) == saved.new_message_ids
@@ -97,11 +102,104 @@ def test_progress_commit_modes(app, tmp_path, monkeypatch, mode, expected, first
     assert dialog.result() == dialog.Accepted
 
 
+def test_chat_creation_returns_only_confirmed_draft(app, tmp_path):
+    """新建可撤换前两人，确认只返回请求，交稿成功后才创建去重的存档。"""
+    from .theater_pipeline_test import Offline, line
+
+    draft = CreationDraft("create", ("actor0", "actor1", "actor1"), "雨天", "初稿", "daily", "long")
+    dialog = make_dialog(app, existing=False, draft=draft)
+    form = dialog.pages.currentWidget().widget()
+    assert dialog.modes is None and not form.audio.isVisible()
+    assert form.idea.toPlainText() == "初稿" and form.title_edit.text() == "雨天"
+    assert form.roles == ["actor0", "actor1"]
+    form.role_buttons["actor0"].click()
+    dialog.submit.click()
+    assert dialog.confirmed_request is None and "两位" in dialog.info.text()
+    form.add_role("actor2")
+    form.idea.setPlainText("修改后的想法")
+    form.title_edit.setText("雨夜")
+    dialog.submit.click()
+    request = dialog.confirmed_request
+    assert dialog.result() == dialog.Accepted and dialog.progress is None and dialog.saved is None
+    assert request.idea == "修改后的想法" and request.length == "long" and request.direction_id == "daily"
+    assert request.opening.cast == ("actor1", "actor2")
+    assert dialog.roster.chat.name == "测试" and not dialog.roster.chat.message_list
+    existing = Chat("雨夜", SmallTheaterPromptGenerator(["甲", "乙"]), ChatType.SMALL_THEATER)
+    manager = ChatManager([existing], write_scope=ChatType.SMALL_THEATER)
+    archive = tmp_path / "archive.json"
+    manager.save(archive)
+    result = Offline(tmp_path).service.direct_submitted_script(request, [line("actor2")])
+    saved = dialog.edit.commit(manager, archive, request, result)
+    assert saved.chat.name == "雨夜（2）"
+    assert [chat.name for chat in ChatManager.load(archive).chat_list] == ["雨夜", "雨夜（2）"]
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_chat_continuation_keeps_target_and_old_roles(app, existing):
+    """空档也能续写，保留原角色并允许用户撤回新角色和修改标题。"""
+    draft = CreationDraft("continue", characters=("actor2",), idea="继续")
+    dialog = make_dialog(app, existing=existing, draft=draft)
+    form = dialog.pages.currentWidget().widget()
+    assert dialog.modes is None and form.title_edit.text() == "测试"
+    form.remove_role("actor0")
+    form.remove_role("actor2")
+    form.title_edit.setText("新标题")
+    dialog.submit.click()
+    request = dialog.confirmed_request
+    assert request.title == "新标题" and request.idea == "继续"
+    assert [role.character_id for role in request.roles] == ["actor0", "actor1"]
+    assert request.direction_id == "band" and request.length == "short"
+    assert len(request.existing_messages) == (4 if existing else 0)
+    assert not dialog.edit.creating and dialog.roster.chat.name == "测试"
+
+
+def test_blank_chat_draft_and_sakiko_form(app, monkeypatch):
+    """主聊天可以从空名单开始，替换祥子形态变更能力提示，原剧本不受影响。"""
+    from ui_small_theater import generation
+
+    chat = Chat(type_=ChatType.SMALL_THEATER)
+    actors = [SimpleNamespace(character_folder_name=key, character_name=name, live2d_json=None,
+                              character_description="", has_valid_voice_model=Mock(return_value=True))
+              for key, name in (("sakiko", "祥子"), ("actor1", "乙"))]
+    roster = TheaterCast(chat, [], actors, "screen")
+    # 两种形态用不同的动作可用性，检测是否错误复用了上一形态的缓存。
+    monkeypatch.setattr(generation, "theater_default_model",
+                        lambda role, path, form: "white.json" if form == "white" else None)
+    catalog = SimpleNamespace(version="v3", prompt_projection=lambda: {"motions": ["nod"]})
+    monkeypatch.setattr(generation, "load_performance_catalog", lambda path: catalog)
+    dialog = GenerationDialog(None, roster, background="room.png", music=None,
+                              draft=CreationDraft("create", sakiko_form="white"))
+    form = dialog.pages.currentWidget().widget()
+    assert form.roles == [] and form.form_row.isHidden()
+    form.add_role("sakiko")
+    form.add_role("actor1")
+    assert not form.form_row.isHidden() and form.motion.isEnabled()
+    form.sakiko.group.buttons()[0].click()
+    assert not form.motion.isEnabled()
+    form.sakiko.group.buttons()[1].click()
+    form.idea.setPlainText("雨天")
+    dialog.submit.click()
+    assert dialog.confirmed_request.sakiko_form == "white"
+    assert dialog.confirmed_request.title == "祥子与乙 · 雨天"
+    assert chat.get_character_form() == "black"
+
+
+def test_dismiss_chat_form_without_creating_archive(app):
+    """关闭预填页时不应返回可执行的请求或修改旧记录。"""
+    dialog = make_dialog(app, draft=CreationDraft("continue"))
+    form = dialog.pages.currentWidget().widget()
+    form.title_edit.setText("不提交")
+    dialog.reject()
+    assert dialog.confirmed_request is None and dialog.saved is None
+    assert dialog.roster.chat.name == "测试"
+
+
 def test_progress_cancel_while_confirming(app, tmp_path, monkeypatch):
     """在取消确认框内收到成功结果时先暂存，用户确定取消后不能写盘。"""
     dialog, offline = connected_dialog(app, tmp_path)
     original = dialog.archive.read_bytes()
     form = dialog.pages.currentWidget().widget()
+    form.title_edit.setText("取消的改名")
     form.idea.setPlainText("保留草稿")
     dialog.submit.click()
     page = dialog.progress
@@ -217,6 +315,7 @@ def test_progress_save_and_director_retry(app, tmp_path, monkeypatch):
 def test_progress_writer_failure_and_conflict(app, tmp_path):
     """编剧失败可重新生成，同剧本外部变更则停止覆盖且不提供重试。"""
     dialog, offline = connected_dialog(app, tmp_path)
+    dialog.pages.currentWidget().widget().title_edit.setText("不应保存")
     answer = offline.answers["writer"]
     offline.answers["writer"] = "bad"
     dialog.submit.click()
@@ -232,6 +331,7 @@ def test_progress_writer_failure_and_conflict(app, tmp_path):
     wait_until(lambda: page.state == "conflict")
     assert not page.back.isVisible() and page.action.text() == "关闭窗口"
     assert dialog.archive.read_bytes() == original and dialog.saved is None
+    assert dialog.roster.chat.name == ChatManager.load(dialog.archive).chat_list[0].name == "测试"
     dialog.close()
 
 

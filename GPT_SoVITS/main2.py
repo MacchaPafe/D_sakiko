@@ -426,6 +426,11 @@ if __name__=='__main__':
                           emotion_queue=emotion_queue, audio_file_path_queue=audio_file_path_queue,
                           change_char_queue=change_char_queue, conversation_runtime=conversation_runtime)
 
+    # 桌面前端和聊天引擎同进程，只有 Qt 线程负责创建两步确认窗口。
+    from ui_small_theater.creation_confirmation import CreationConfirmation
+    qt_win.theater_confirmation = CreationConfirmation(qt_win)
+    dp_chat.confirm_theater_creation = qt_win.theater_confirmation.confirm
+
     from desktop_pet.controller import DesktopController
     desktop_controller = DesktopController(qt_win, presentation_router, playback_events,
         char_is_converted_queue, conversation_runtime, motion_complete_value)

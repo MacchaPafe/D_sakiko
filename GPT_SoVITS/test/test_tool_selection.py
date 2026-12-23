@@ -20,6 +20,7 @@ from chat.tool_calling import (
     register_live2d_tools,
     register_lottery_tool,
     register_reminder_tool,
+    register_theater_tools,
 )
 from chat.tool_options import TOOL_NAMES
 from ui_qt.components.tool_selection_chip import ToolSelectionChip
@@ -29,6 +30,7 @@ from ui_qt.theme import derive_theme_palette
 @pytest.mark.parametrize("name,dependency", [
     ("set_reminder", "get_current_datetime"),
     ("change_character_live2d", "fetch_all_live2d_models"),
+    ("continue_theater_script", "list_theater_scripts"),
 ])
 def test_dependency_changes_and_persistence(name: str, dependency: str) -> None:
     """开启补齐前置、关闭前置联动关闭，关闭依赖工具则保留前置。"""
@@ -73,6 +75,8 @@ def test_menu_catalog_covers_all_registered_general_tools() -> None:
     register_live2d_tools(registry, lambda: "anon", lambda path: None)
     register_reminder_tool(registry, lambda content, timestamp: True)
     register_lottery_tool(registry, lambda title, options: True)
+    from chat.theater_tools import TheaterTools
+    register_theater_tools(registry, TheaterTools("chat", "turn", "甲", [], lambda prompt: None, lambda: False))
     assert {schema["function"]["name"] for schema in registry.build_tools_schema()} == TOOL_NAMES
 
 

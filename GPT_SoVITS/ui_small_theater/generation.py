@@ -2,6 +2,7 @@
 from dataclasses import replace
 from html import escape
 from pathlib import Path
+from typing import Optional
 
 from PyQt5.QtCore import QPropertyAnimation, QSize, Qt, QTimer, pyqtSignal
 from PyQt5.QtGui import QColor, QIcon, QTextCursor
@@ -15,10 +16,12 @@ from PyQt5.QtWidgets import (
 from qfluentwidgets import FluentIcon
 
 from chat.theater_script_store import ScriptEdit
+from live2d_support.character_forms import SAKIKO_FORMS, explicit_model, theater_default_model
 from live2d_support.performance_catalog import load_performance_catalog
 from theater_generation.context import prepare_context
 from theater_generation.directions import Directions
-from theater_generation.types import CreateScriptRequest, ContinueScriptRequest, RewriteSegmentRequest
+from theater_generation.types import (CreationDraft, CreateScriptRequest, ContinueScriptRequest,
+                                      RewriteSegmentRequest, LENGTH_RANGES)
 from ui_constants import char_info_json
 from .multi_char_icons import color_dot_icon, set_generation_icon
 from .multi_char_insert_dialog import FlowLayout, role_button
@@ -199,6 +202,17 @@ class GenerationForm(QWidget):
         self.roster = dialog.roster
         self.roles = self.roster.role_ids()
         self.direction = self.roster.meta.direction_id
+        self.draft = dialog.draft
+        if self.draft:
+            if dialog.edit.creating:
+                # 主程序的新档尚未落盘，前两位也允许撤换，不能自动塞入占位角色。
+                self.roles = []
+                self.direction = "free"
+            for role in self.draft.characters:
+                if role in self.roster.characters and role not in self.roles:
+                    self.roles.append(role)
+            if self.draft.direction_id in dialog.directions.by_id:
+                self.direction = self.draft.direction_id
         if self.direction not in dialog.directions.by_id:
             self.direction = "free"
         self.px = dialog.px
@@ -215,6 +229,8 @@ class GenerationForm(QWidget):
         self.build_cast()
         self.build_idea()
         self.build_options()
+        if self.draft:
+            self.idea.setPlainText(self.draft.idea)
         self.refresh_roles()
 
     def card(self):
@@ -309,10 +325,21 @@ class GenerationForm(QWidget):
         self.range_label.setText(f"第 {span.topRow()+1} – {span.bottomRow()+1} 句，共 {span.rowCount()} 句")
 
     def build_cast(self):
-        """开场二人固定，新增角色仅存在于本页草稿。"""
+        """标题和角色都只修改当前页的草稿，已有存档保留原来的基础双人。"""
         box = self.card()
+        title_row = self.heading("剧本标题", FluentIcon.DOCUMENT)
+        self.title_edit = QLineEdit()
+        self.title_edit.setPlaceholderText("可选，留空时自动拟题" if self.dialog.edit.creating else "留空沿用原标题")
+        if self.dialog.edit.creating:
+            self.title_edit.setText(self.draft.title)
+        else:
+            self.title_edit.setText(self.roster.chat.name)
+        title_row.addWidget(self.title_edit, 1)
+        box.addLayout(title_row)
         cast_help = "前两位是开场角色。点「添加角色」扩充阵容"
-        if self.kind is not CreateScriptRequest:
+        if self.dialog.edit.creating:
+            cast_help = "至少选择两位角色，前两位为默认左右站位。点击角色可移除"
+        elif self.kind is not CreateScriptRequest:
             cast_help = "沿用原剧本阵容。点「添加角色」可加人"
         actors = self.heading("参演角色", FluentIcon.PEOPLE, cast_help)
         actors.addStretch()
@@ -320,6 +347,19 @@ class GenerationForm(QWidget):
         gap = round(self.px * .42)
         self.cast_flow = FlowLayout(h_spacing=gap, v_spacing=gap)
         box.addLayout(self.cast_flow)
+        if self.draft:
+            self.form_row = QWidget()
+            form_layout = QHBoxLayout(self.form_row)
+            form_layout.setContentsMargins(0, 0, 0, 0)
+            form_layout.addWidget(label("祥子形态"))
+            selected = self.draft.sakiko_form
+            if selected not in SAKIKO_FORMS:
+                selected = self.roster.chat.get_character_form()
+            self.sakiko = segments([("black", "黑祥"), ("white", "白祥")], selected)
+            self.sakiko.group.buttonClicked.connect(self.refresh_roles)
+            form_layout.addWidget(self.sakiko)
+            form_layout.addStretch()
+            box.addWidget(self.form_row)
         self.add_button = button("添加角色", "add", self.choose_role, icon=FluentIcon.ADD, pixels=self.px)
         self.cast_flow.addWidget(self.add_button)
         if self.kind is RewriteSegmentRequest:
@@ -373,9 +413,16 @@ class GenerationForm(QWidget):
             self.roles.append(role)
             self.refresh_roles()
 
+    def removable(self, role):
+        """新档可自由调整，完全重写保留基础双人，续写和局部重写保留全体原演员。"""
+        if self.dialog.edit.creating:
+            return True
+        fixed = self.roster.opening if self.kind is CreateScriptRequest else self.roster.role_ids()
+        return role not in fixed
+
     def remove_role(self, role):
         """续写和片段改写仅允许撤回本次新增的角色。"""
-        if role in self.roles[2:] and (self.kind is CreateScriptRequest or role not in self.roster.role_ids()):
+        if role in self.roles and self.removable(role):
             self.roles.remove(role)
             self.refresh_roles()
 
@@ -389,7 +436,7 @@ class GenerationForm(QWidget):
         for index, role in enumerate(self.roles):
             pill = role_button(self.roster, role, active=True)
             pill.setAutoDefault(False)
-            if index >= 2 and (self.kind is CreateScriptRequest or role not in self.roster.role_ids()):
+            if self.removable(role):
                 pill.setText(pill.text() + "  ×")
                 pill.setToolTip("从本次生成中移除")
                 pill.clicked.connect(lambda checked=False, key=role: self.remove_role(key))
@@ -404,7 +451,15 @@ class GenerationForm(QWidget):
         if self.kind is CreateScriptRequest:
             self.refresh_styles()
             self.shuffle()
-        supported = [self.roster.label(key) for key in self.roles if self.dialog.supports_motion(key)]
+        selected_form = None
+        if self.draft:
+            self.form_row.setVisible(self.can_choose_form())
+            if self.can_choose_form():
+                selected_form = self.sakiko.group.checkedButton().property("key")
+        supported = []
+        for key in self.roles:
+            if self.dialog.supports_motion(key, selected_form if key == "sakiko" else None):
+                supported.append(self.roster.label(key))
         self.motion.setEnabled(bool(supported))
         self.motion.setChecked(bool(supported) and self.motion_preference)
         names = "、".join(supported) or "暂无"
@@ -593,6 +648,8 @@ class GenerationForm(QWidget):
             row.addLayout(self.heading("篇幅", FluentIcon.DOCUMENT))
             row.setSpacing(self.px)
             default = "short" if self.kind is ContinueScriptRequest else "standard"
+            if self.draft and self.draft.length in LENGTH_RANGES:
+                default = self.draft.length
             self.length = segments([("short", "短篇 · 约15句"), ("standard", "标准 · 约20句"),
                                     ("long", "长篇 · 约30句")], default)
             self.length.group.buttonClicked.connect(self.refresh_hint)
@@ -615,14 +672,17 @@ class GenerationForm(QWidget):
         audio_text = {CreateScriptRequest: "拿到剧本后立即合成所有音频",
                       ContinueScriptRequest: "立即合成续写部分的音频",
                       RewriteSegmentRequest: "立即重新合成重写片段音频"}
-        self.audio = QCheckBox(audio_text[self.kind])
+        self.audio = QCheckBox(audio_text[self.kind], self)
         set_generation_icon(self.audio, FluentIcon.MICROPHONE, self.px, "#678CC6")
         self.audio.setChecked(self.dialog.audio_default)
         self.audio.setToolTip("保存后仅为本次生成的台词配音。缺少语音模型的角色会跳过。")
         self.audio.clicked.connect(self.dialog.remember_audio)
         self.audio.toggled.connect(self.refresh_hint)
-        box.addWidget(self.audio)
-        box.addWidget(self.guide(self.audio.toolTip()))
+        if self.draft:
+            self.audio.hide()
+        else:
+            box.addWidget(self.audio)
+            box.addWidget(self.guide(self.audio.toolTip()))
         if self.kind is CreateScriptRequest:
             self.build_details(box)
         self.hint = label("", "hint")
@@ -674,7 +734,7 @@ class GenerationForm(QWidget):
         current = self.actor.currentData()
         meta = self.roster.meta
         settings = dict(meta.extra_character_settings)
-        settings.update(zip(self.roles[:2], (meta.character_0, meta.character_1)))
+        settings.update(zip(self.roster.opening, (meta.character_0, meta.character_1)))
         self.actor.clear()
         while self.style_pages.count():
             self.style_pages.removeWidget(self.style_pages.widget(0))
@@ -707,8 +767,17 @@ class GenerationForm(QWidget):
                 text = "长篇语音合成耗时可能较长。你也可以先看完剧本，再在主界面中“一键补齐音频”。"
             elif not long_story and len(self.roles) > 4:
                 text = "人物众多，建议选择长篇，给每位角色留出更多戏份。"
+        if self.draft:
+            missing = [self.roster.label(key) for key in self.roles if key not in self.roster.characters]
+            if missing:
+                text = "、".join(missing) + " 未安装，可能缺少角色描述、演出或配音。"
         self.hint.setText(text)
         self.hint.setVisible(bool(text))
+
+    def can_choose_form(self):
+        """已有祥子的剧本沿用整剧形态，首次加入时才接受预填或用户选择。"""
+        return bool(self.draft and "sakiko" in self.roles and
+                    (self.dialog.edit.creating or "sakiko" not in self.roster.role_ids()))
 
     def build_request(self, background, music):
         """组装独立请求，校验区间和配置，原剧本仅在后续提交成功时更新。"""
@@ -723,9 +792,15 @@ class GenerationForm(QWidget):
             options = dict(instruction=text, start_index=span.topRow(), end_index=span.bottomRow())
         else:
             options = dict(idea=text, length=self.length.group.checkedButton().property("key"))
+        title = self.title_edit.text().strip()
+        if not title and self.dialog.edit.creating:
+            names = "与".join(self.roster.label(role) for role in self.roles[:2])
+            title = names + " · " + (" ".join(text.split())[:16] or "小剧场")
+        if self.can_choose_form():
+            options["sakiko_form"] = self.sakiko.group.checkedButton().property("key")
         request = self.dialog.edit.request(
             self.kind, list(self.roster.characters.values()), background=background, music=music,
-            role_ids=self.roles, direction_id=self.direction, enable_v3_performance=self.motion.isChecked(),
+            role_ids=self.roles, title=title, direction_id=self.direction, enable_v3_performance=self.motion.isChecked(),
             **options,
         )
         for index, role in enumerate(request.roles):
@@ -743,8 +818,9 @@ class GenerationDialog(QDialog):
     """在同一模态窗口切换配置与进度，保留各模式的独立草稿。"""
 
     def __init__(self, parent, roster, *, background, music, audio_default=False,
-                 service_factory=None, manager=None, archive=None, save_audio_preference=None):
-        """空剧本直接创建，已有内容时默认续写，按需创建其他页签。"""
+                 service_factory=None, manager=None, archive=None, save_audio_preference=None,
+                 draft: Optional[CreationDraft] = None):
+        """独立生成按剧本内容选择页签。主聊天仅显示申请的表单，确认后返回请求。"""
         super().__init__(parent)
         self.setWindowTitle("剧本生成")
         self.setWindowFlag(Qt.WindowMinimizeButtonHint, True)
@@ -755,10 +831,18 @@ class GenerationDialog(QDialog):
         self.progress = None
         self.setWindowFlag(Qt.WindowContextHelpButtonHint, False)
         self.roster = roster
-        self.edit = ScriptEdit.begin(roster.chat)
+        # draft 模式只返回参数和目标快照，不创建进度页，也不在 UI 进程发起生成。
+        self.draft = draft
+        self.confirmed_request = None
+        if draft and draft.mode not in ("create", "continue"):
+            raise ValueError("主聊天仅支持新建和续写")
+        creating = bool(draft and draft.mode == "create")
+        if creating and roster.chat.message_list:
+            raise ValueError("主聊天新建需要独立的空白剧本")
+        self.edit = ScriptEdit.begin(roster.chat, creating=creating)
         self.background = background
         self.music = music
-        self.audio_default = audio_default
+        self.audio_default = False if draft else audio_default
         self.save_audio_preference = save_audio_preference
         self.directions = Directions()
         self.supported = {}
@@ -779,7 +863,7 @@ class GenerationDialog(QDialog):
         layout.setSpacing(self.px)
         self.pages = QStackedWidget()
         self.modes = None
-        if self.has_script:
+        if self.has_script and not draft:
             self.modes = segments([("continue", "续写下一段"), ("rewrite", "局部重写"),
                                    ("create", "完全重写")], "continue", pixels=self.px)
             self.modes.group.buttonClicked.connect(self.select_mode)
@@ -802,7 +886,11 @@ class GenerationDialog(QDialog):
                               pixels=self.px)
         row.addWidget(self.submit)
         layout.addWidget(footer)
-        self.show_mode("continue" if self.has_script else "create")
+        if draft:
+            self.setWindowTitle("确认创作小剧场" if creating else "确认续写小剧场")
+            self.show_mode(draft.mode)
+        else:
+            self.show_mode("continue" if self.has_script else "create")
         screen = self.screen().availableGeometry()
         self.resize(min(self.px * 48, int(screen.width() * .94)), min(self.px * 54, int(screen.height() * .90)))
 
@@ -827,6 +915,8 @@ class GenerationDialog(QDialog):
 
     def show_mode(self, key):
         """保留页签独立的草稿、选区和滚动位置。"""
+        if self.draft and key != self.draft.mode:
+            raise ValueError("不能切换已申请的创作模式")
         if key not in self.forms:
             kinds = {"create": CreateScriptRequest, "continue": ContinueScriptRequest, "rewrite": RewriteSegmentRequest}
             form = GenerationForm(self, kinds[key])
@@ -837,29 +927,39 @@ class GenerationDialog(QDialog):
             self.pages.addWidget(scroll)
             self.forms[key] = scroll
         self.pages.setCurrentWidget(self.forms[key])
+        if self.draft:
+            self.submit.setText("开始创作" if self.edit.creating else "开始续写")
+            self.info.setText("将消耗模型额度，完成后保存至小剧场。")
+            return
         replacing = key == "create" and self.has_script
         self.submit.setText({"create": "重新生成剧本" if replacing else "生成剧本",
                              "continue": "开始续写", "rewrite": "重写选中片段"}[key])
         self.info.setStyleSheet("color: #C43E45;" if replacing else "")
         self.info.setText("完全重写会替换现有台词、编排和音频引用。" if replacing else "")
 
-    def supports_motion(self, role):
-        """按实际选装检查导演可用的动作表情资源，每个角色在弹窗内只读一次。"""
-        if role not in self.supported:
-            path = self.roster.payload((role, None))["slots"][0]["model_json_path"]
-            self.supported[role] = False
+    def supports_motion(self, role, form=None):
+        """按选装和草稿形态缓存动作能力，切换黑白祥时不改动原存档。"""
+        key = (role, form) if form else role
+        if key not in self.supported:
+            if form and role in self.roster.characters:
+                path = explicit_model(self.roster.chat.meta, self.roster.label(role), role, form)
+                if not path:
+                    path = theater_default_model(role, getattr(self.roster.characters[role], "live2d_json", None), form)
+            else:
+                path = self.roster.payload((role, None))["slots"][0]["model_json_path"]
+            self.supported[key] = False
             if path:
                 try:
                     catalog = load_performance_catalog(path)
                     projection = catalog.prompt_projection()
-                    self.supported[role] = catalog.version == "v3" and bool(
+                    self.supported[key] = catalog.version == "v3" and bool(
                         projection["motions"] or projection["expressions"])
                 except (OSError, ValueError, TypeError, KeyError, RuntimeError):
                     self.supported[role] = False
-        return self.supported[role]
+        return self.supported[key]
 
     def validate_form(self):
-        """先校验并确认覆盖，再冻结连接和本次请求，避免误触发送。"""
+        """校验后，主聊天只取回确认的请求，独立生成继续检查覆盖、连接与存档。"""
         if self.stack.currentWidget() is not self.config_page:
             return
         form = self.pages.currentWidget().widget()
@@ -867,6 +967,10 @@ class GenerationDialog(QDialog):
             request = form.build_request(self.background, self.music)
         except ValueError as exc:
             self.info.setText(str(exc))
+            return
+        if self.draft:
+            self.confirmed_request = request
+            self.accept()
             return
         if self.has_script and form.kind is CreateScriptRequest:
             answer = QMessageBox.question(

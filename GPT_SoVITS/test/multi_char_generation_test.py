@@ -13,13 +13,23 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pytest
 from PyQt5.QtWidgets import QApplication
 from chat.chat import Chat, Message
-from multi_char_main import ViewerGUI, WaitUntilAudioGenModuleSynthesisComplete
+from multi_char_main import NewTheaterChatDialog, ViewerGUI, WaitUntilAudioGenModuleSynthesisComplete
 
 
 @pytest.fixture(scope="module")
 def app():
     """复用离屏 Qt 应用。"""
     return QApplication.instance() or QApplication([])
+
+
+def test_empty_chat_form_keeps_only_title_and_initial_pair(app):
+    """手写建档可留空标题，旧场景设定不再出现在表单和返回值里。"""
+    dialog = NewTheaterChatDialog([SimpleNamespace(character_name=name) for name in ("甲", "乙")])
+    assert not hasattr(dialog, "scene_edit")
+    assert dialog.get_payload() == {"name": "甲与乙的对话", "characters": ["甲", "乙"]}
+    dialog.chat_name_edit.setText("  雨夜  ")
+    assert dialog.get_payload()["name"] == "雨夜"
+    dialog.close()
 
 
 @pytest.fixture

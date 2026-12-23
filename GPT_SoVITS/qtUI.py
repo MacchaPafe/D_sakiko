@@ -446,6 +446,13 @@ class ToolCallInfoDialog(QDialog):
         status = str(record.get("status") or "running")
         duration = record.get("duration_sec")
         result_content = str(record.get("result_content") or "工具运行中...")
+        from ui_qt.theater_link import saved_target
+        summary = ""
+        if saved_target(record):
+            summary = str(json.loads(record["raw_result_content"]).get("summary") or "").strip()
+            # 旧版详情把剧情夹在句数和演出信息之间，同样默认折叠。
+            if summary:
+                result_content = result_content.replace("\n" + summary + "\n", "\n", 1)
 
         status_text = "工具运行中..."
         if status == "completed":
@@ -464,6 +471,11 @@ class ToolCallInfoDialog(QDialog):
         else:
             result_box.setPlainText(result_content)
         layout.addWidget(result_box)
+        if summary:
+            reveal = QCheckBox("显示剧情摘要（含剧透）")
+            reveal.toggled.connect(lambda checked: result_box.setPlainText(
+                result_content + ("\n\n剧情摘要\n" + summary if checked else "")))
+            layout.addWidget(reveal)
 
         close_btn = QPushButton("关闭")
         close_btn.clicked.connect(self.close)  # noqa
@@ -1577,6 +1589,9 @@ class ChatGUI(QWidget):
         self.chat_display = ChatDisplay(self._theme_palette, self)
         self.themePaletteChanged.connect(self.chat_display.set_theme_palette)  # noqa
         self.chat_display.audioLinkClicked.connect(self.play_history_audio)  # noqa
+        from ui_qt.theater_link import TheaterLink
+        self.theater_link = TheaterLink(self)
+        self.chat_display.theaterOpenClicked.connect(self.theater_link.open)
         self.chat_display.toolCallClicked.connect(self._open_tool_call_dialog)  # noqa
         self.chat_display.deleteMessageRequested.connect(self.delete_message)  # noqa
         self.chat_display.deleteTurnRequested.connect(self.delete_turn)  # noqa
@@ -3511,8 +3526,14 @@ class ChatGUI(QWidget):
         self.tool_call_records_cache[tool_call_id] = payload
         tool_name = str(payload.get("tool_name") or "unknown")
         text = self.chat_display.tool_record_status(payload)
-        self._append_tool_status_line(tool_call_id, text, status="completed")
-        self._update_pet_tool_activity(tool_call_id, tool_name, False)
+        running = payload.get("status") == "running"
+        from ui_qt.theater_link import saved_target
+        if saved_target(payload):
+            self.chat_display.append_tool_status_line(tool_call_id, text, status="completed", theater_link=True)
+        else:
+            self._append_tool_status_line(tool_call_id, text, status="running" if running else "completed")
+        if not running:
+            self._update_pet_tool_activity(tool_call_id, tool_name, False)
 
     def _update_pet_tool_activity(self, tool_call_id: str, tool_name: str, running: bool) -> None:
         """向桌宠转发工具执行状态，显示已有中文工具名映射。"""
@@ -5003,6 +5024,9 @@ class ChatGUI(QWidget):
         if event_type in {"tool_call_started", "tool_call_updated"}:
             chat_id = str(payload.get("chat_id") or self.current_chat_id)
             if chat_id != self.current_chat_id:
+                return
+            if (payload.get("status") == "running" and payload.get("turn_id")
+                    and not self._is_active_turn_payload(payload)):
                 return
             if event_type == "tool_call_started":
                 self._handle_tool_call_start_event(payload)

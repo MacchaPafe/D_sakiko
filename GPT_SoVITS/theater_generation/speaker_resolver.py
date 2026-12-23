@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 
-from emotion_enum import EmotionEnum
+from emotion_enum import EMOTION_LABELS_ZH, EmotionEnum
 from .types import RoleSpec, ScriptRequest
 
 
@@ -37,7 +37,25 @@ class NormalizedScript:
     warnings: list[str]
 
 
-def normalize_speakers(raw: list[dict], request: ScriptRequest) -> NormalizedScript:
+def validate_submitted_line(item: dict, number: int, roles: dict[str, RoleSpec]) -> None:
+    """主聊天交稿沿用编剧字段协议，校验发生在任何宽松修复或名单补全之前。"""
+    if set(item) - {"speaker_id", "text", "translation", "emotion", "muted", "stage_note"}:
+        raise ValueError(f"第 {number} 句包含交稿规范以外的字段")
+    speaker = item.get("speaker_id")
+    if not isinstance(speaker, str):
+        raise ValueError(f"第 {number} 句需要明确的 speaker_id，旁白请用空字符串")
+    if speaker and speaker not in roles:
+        raise ValueError(f"第 {number} 句的说话人「{speaker}」不在确认的参演名单中")
+    emotion = item.get("emotion")
+    if not isinstance(emotion, str) or emotion not in EMOTION_LABELS_ZH:
+        raise ValueError(f"第 {number} 句缺少有效的情绪")
+    if not isinstance(item.get("muted"), bool) or (not speaker and not item["muted"]):
+        raise ValueError(f"第 {number} 句静音设置无效，旁白必须静音")
+    if not isinstance(item.get("stage_note", ""), str):
+        raise ValueError(f"第 {number} 句的演出备注必须是文本")
+
+
+def normalize_speakers(raw: list[dict], request: ScriptRequest, *, confirmed_cast: bool = False) -> NormalizedScript:
     """解析编剧输出，补入已安装的发言角色，并将无法匹配的角色转成带姓名的静音旁白。"""
     if not isinstance(raw, list) or not raw:
         raise ValueError("编剧没有返回有效台词")
@@ -48,6 +66,8 @@ def normalize_speakers(raw: list[dict], request: ScriptRequest) -> NormalizedScr
     for idx, item in enumerate(raw):
         if not isinstance(item, dict):
             raise ValueError(f"第 {idx + 1} 句格式错误")
+        if confirmed_cast:
+            validate_submitted_line(item, idx + 1, roles)
         # 空字符串是编剧主动指定的旁白。只有键确实缺失时才尝试备用字段。
         if "speaker_id" in item:
             raw_id = item["speaker_id"]
