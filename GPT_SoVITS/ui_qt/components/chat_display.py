@@ -8,13 +8,26 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 from dataclasses import dataclass
 
-from PyQt5.QtCore import QTimer, QUrl, pyqtSignal
+from PyQt5.QtCore import QEvent, QTimer, QUrl, pyqtSignal
 from PyQt5.QtGui import QColor, QFont, QContextMenuEvent, QDesktopServices, QImageReader, QTextCharFormat, QTextCursor
 from PyQt5.QtWidgets import QAction, QTextBrowser, QWidget
 
 from chat.attachments import resolve_attachment_path
 from chat.chat import Chat, Message, SingleCharacterPromptGenerator
 from ui_qt.theme import ThemePalette
+from ui_qt.components.chat_activity import ChatActivity, group_title, tool_label
+
+
+TOOL_PREFIX = "› "
+
+
+def tool_link_id(record: dict) -> str:
+    """调用编号仅在轮次内唯一，链接和详情缓存使用同一个跨轮次键。"""
+    call_id = str(record.get("tool_call_id") or "")
+    turn = record.get("turn_id")
+    if not turn:
+        return call_id
+    return str(turn).encode().hex() + "-" + call_id.encode().hex()
 
 
 @dataclass(frozen=True)
@@ -56,6 +69,15 @@ class ChatDisplay(QTextBrowser):
         # 这个信息会用于决定右键菜单长什么样（是否有重新生成音频的选项）以及流式打印时是否先渲染消息头
         self._message_meta_by_index: dict[int, _MessageDisplayMeta] = {}
         self._feedback_message_indices: set[int] = set()
+        self._pending_tools: dict[str, dict] = {}
+        self._chat_id = None
+        self._groups: dict[str, list[dict]] = {}
+        self._expanded: set[str] = set()
+        self._group_by_link: dict[str, str] = {}
+        self._activity_turn = ""
+        self._executing = ""
+        self.activity = ChatActivity(self)
+        self.streamFinished.connect(self._flush_pending_tools)
         self._stream_text = ""
         self._stream_translation = ""
         self._stream_anchor_href = ""
@@ -78,6 +100,45 @@ class ChatDisplay(QTextBrowser):
         if not isinstance(palette, ThemePalette):
             raise TypeError("palette 必须是 ThemePalette")
         self._theme_palette = palette
+        self.activity.update()
+
+    def begin_activity(self, turn_id: str, name: str, member_id: str | None = None) -> None:
+        """生成期间显示一个任务指示器，历史回放不启动。"""
+        self._activity_turn = turn_id
+        self._executing = ""
+        self.activity.set_character(name, member_id)
+
+    def tool_executing(self, payload):
+        """声明不等于执行，只有工具实际开始才切换任务文字。"""
+        if self._activity_turn and payload.get("turn_id") == self._activity_turn:
+            self._executing = payload["tool_call_id"]
+            self.activity.set_state(self.activity.name, payload["tool_name"])
+
+    def begin_final_reply(self, chat, turn_id):
+        """首句开播才收起本轮工具，后续段落不覆盖用户手动展开的选择。"""
+        if turn_id == self._activity_turn:
+            self.end_activity()
+            self.fold_tools(chat.display_entries(), turn_id)
+
+    def end_activity(self) -> None:
+        """结束或停止时移除文档下方的动画空间。"""
+        self._activity_turn = ""
+        self._executing = ""
+        self.activity.set_state()
+
+    def changeEvent(self, event):
+        """聊天字体变化时同步刷新标志和文档底部预留空间。"""
+        super().changeEvent(event)
+        if event.type() == QEvent.FontChange and hasattr(self, "activity"):
+            self._space_tool_rows()
+            if self.activity.name:
+                self.activity.set_state(self.activity.name, self.activity.tool)
+
+    def resizeEvent(self, event):
+        """宽度变化后按最新换行布局定位状态行。"""
+        super().resizeEvent(event)
+        if hasattr(self, "activity"):
+            self.activity.reposition()
 
     def render_chat(self, chat: Chat, preserve_scroll: bool = True, *, pending_turn: bool = False) -> None:
         """根据完整 Chat 数据重新渲染聊天记录。"""
@@ -99,18 +160,37 @@ class ChatDisplay(QTextBrowser):
             )
         }
         html_parts: list[str] = []
-        records_by_index = self._tool_records_by_message_index(chat)
-
-        for index, message in enumerate(chat.message_list):
-            message_block: list[str] = []
-            for record in records_by_index.get(index, []):
-                message_block.append(self._render_tool_record_html(record))
-            message_block.append(self._render_message_html(message, index))
-            html_parts.append("".join(message_block))
-            self._remember_message_meta(index, message)
+        if self._chat_id != chat.chat_id or not pending_turn:
+            self._pending_tools.clear()
+        if self._chat_id is not None and self._chat_id != chat.chat_id:
+            self.end_activity()
+        self._groups.clear()
+        self._group_by_link.clear()
+        self._expanded.clear()
+        self._chat_id = chat.chat_id
+        previous_message = False
+        entries = chat.display_entries()
+        actors = {e.turn_id: chat.message_list[e.message_index].character_name for e in entries
+                  if e.message_index is not None and not self._is_user_message(chat.message_list[e.message_index])}
+        for entry in entries:
+            if entry.tool is not None:
+                self._pending_tools.pop(tool_link_id(entry.tool), None)
+                entry.tool["actor"] = actors.get(entry.turn_id, getattr(chat.prompt_generator, "character_name", ""))
+                html_parts.append(self._render_tool_record_html(entry.tool))
+            else:
+                if previous_message:
+                    html_parts.append("<br><br>")
+                index = entry.message_index
+                message = chat.message_list[index]
+                html_parts.append(self._render_message_html(message, index))
+                self._remember_message_meta(index, message)
+            previous_message = entry.tool is None
         self._mark_regenerable_turn_reply(chat)
 
-        self.setHtml("<br><br>".join(html_parts))
+        self.setHtml("".join(html_parts))
+        self.fold_tools(entries)
+        self._space_tool_rows()
+        self.activity.set_state(self.activity.name, self.activity.tool)
 
         self._scroll_position = saved_position if preserve_scroll and not was_at_bottom else None
         self._scroll_timer.start(10)
@@ -126,7 +206,23 @@ class ChatDisplay(QTextBrowser):
         self._stop_stream(clear_buffer=True)
         self._message_meta_by_index.clear()
         self._feedback_message_indices.clear()
+        self._pending_tools.clear()
+        self._groups.clear()
+        self._expanded.clear()
+        self._group_by_link.clear()
+        self.end_activity()
         self.clear()
+
+    def _append_message_html(self, markup: str):
+        """Qt 追加段落会继承上一行格式，正文和译文不沿用工具行边距。"""
+        after_tool = self._is_tool_block(self.document().lastBlock())
+        self.append(markup)
+        if after_tool:
+            cursor = QTextCursor(self.document().lastBlock())
+            fmt = cursor.blockFormat()
+            fmt.setTopMargin(0)
+            fmt.setBottomMargin(0)
+            cursor.setBlockFormat(fmt)
 
     def append_message(
         self,
@@ -145,11 +241,124 @@ class ChatDisplay(QTextBrowser):
         if stream and not message.attachments:
             self._append_message_streaming(message, msg_index, interval_ms)
             return
-        self.append(self._render_message_html(message, msg_index))
+        self._append_message_html(self._render_message_html(message, msg_index))
+        self._flush_pending_tools()
 
     def complete_feedback_turn(self) -> None:
         """保留回复完成通知接口，正文不再追加评价入口。"""
         return
+
+    def show_tool_record(self, record: dict) -> None:
+        """缓存尚未显示完过渡语的调用，完成回执覆盖原值但不改变声明顺序。"""
+        if (self._executing and record.get("turn_id") == self._activity_turn
+                and record.get("tool_call_id") == self._executing and record.get("status") != "running"):
+            self._executing = ""
+            self.activity.set_state(self.activity.name)
+        link = tool_link_id(record)
+        if link in self._group_by_link:
+            # 重复终态通知不能把已折叠的工具再追加到对话末尾。
+            return
+        self._pending_tools[link] = record
+        self._flush_pending_tools()
+
+    def _flush_pending_tools(self) -> None:
+        """逐字打印时不抢占正文光标，最后一句显示完后再追加工具行。"""
+        from ui_qt.theater_link import saved_target
+        if self.is_streaming():
+            return
+        for call_id, record in list(self._pending_tools.items()):
+            after = record.get("message_index", -1)
+            if isinstance(after, int) and after >= 0 and after not in self._message_meta_by_index:
+                break
+            self._pending_tools.pop(call_id)
+            self.append_tool_status_line(call_id, self.tool_record_status(record),
+                                         theater_link=bool(saved_target(record)))
+
+    def fold_tools(self, entries, turn_id=None):
+        """有最终台词才折叠，同轮连续的相同工具遇到真实台词或其他工具即断组。"""
+        from itertools import groupby
+        for tid, items in groupby(entries, key=lambda e: e.turn_id):
+            if turn_id is not None and tid != turn_id:
+                continue
+            items = list(items)
+            if items[-1].tool or not any(e.tool for e in items):
+                continue
+            for name, run in groupby(items, key=lambda e: e.tool.get("tool_name") if e.tool else None):
+                if not name:
+                    continue
+                rows = [e.tool for e in run]
+                if len(rows) < 2 or any(r.get("status") != "completed" for r in rows):
+                    continue
+                key = tool_link_id(rows[0])
+                if key in self._groups:
+                    continue
+                if self._replace_group(key, rows, initial=True):
+                    self._groups[key] = rows
+                    self._group_by_link.update({tool_link_id(r): key for r in rows})
+
+    def _replace_group(self, key, rows, *, initial=False):
+        """只替换本组所在的文档范围，保留逐字打印光标和后续消息。"""
+        start = "toolcall:" + key if initial else "toolgroup:" + key
+        expanded = key in self._expanded
+        end = "toolcall:" + tool_link_id(rows[-1]) if initial or expanded else start
+        block = self.document().lastBlock()
+        last = None
+        while block.isValid():
+            fragment = block.begin()
+            href = fragment.fragment().charFormat().anchorHref() if not fragment.atEnd() else ""
+            if href == end:
+                last = block
+            if href == start and last is not None:
+                break
+            block = block.previous()
+        if not block.isValid():
+            return False
+        if not initial:
+            self._expanded.symmetric_difference_update({key})
+        opened = key in self._expanded
+        arrow = "－" if opened else "＋"
+        title = html.escape(group_title(rows))
+        markup = (f'<a href="toolgroup:{html.escape(key, quote=True)}" '
+                  f'style="color:{self._theme_palette.text_accent};text-decoration:none">'
+                  f'{arrow} {title}</a>')
+        if opened:
+            markup += "".join(self._render_tool_record_html(r) for r in rows)
+        cursor = QTextCursor(block)
+        cursor.setPosition(last.position() + last.length() - 1, QTextCursor.KeepAnchor)
+        start_pos = cursor.selectionStart()
+        cursor.insertHtml(markup)
+        # 插入 HTML 会替换原文本块，须按位置重新取得有效块。
+        self._space_tool_rows(self.document().findBlock(start_pos), len(rows) + 1 if opened else 1)
+        return True
+
+    @staticmethod
+    def _is_tool_block(block):
+        """按首个链接识别普通工具行和折叠标题。"""
+        if not block.isValid():
+            return False
+        first = block.begin()
+        return not first.atEnd() and first.fragment().charFormat().anchorHref().startswith(("toolcall:", "toolgroup:"))
+
+    def _space_tool_rows(self, first=None, count=None):
+        """区块外留近半行，连续工具间只留少量间距，沿用流式台词已有的空行。"""
+        block = first if first is not None else self.document().firstBlock()
+        line = self.fontMetrics().height()
+        outer, inner = round(line * .44), round(line * .09)
+        while block.isValid() and (count is None or count > 0):
+            if self._is_tool_block(block):
+                prev = block.previous()
+                top = inner if self._is_tool_block(prev) else outer
+                if not prev.isValid() or not prev.text() or prev.text().endswith("\u2028"):
+                    top = 0
+                bottom = 0 if self._is_tool_block(block.next()) else outer
+                fmt = block.blockFormat()
+                if (fmt.topMargin(), fmt.bottomMargin()) != (top, bottom):
+                    fmt.setTopMargin(top)
+                    fmt.setBottomMargin(bottom)
+                    QTextCursor(block).setBlockFormat(fmt)
+            block = block.next()
+            if count is not None:
+                count -= 1
 
     def append_tool_status_line(
         self,
@@ -164,10 +373,18 @@ class ChatDisplay(QTextBrowser):
         if text and self.replace_tool_status(tool_call_id, text, theater_link):
             return
         self.finish_stream_now()
+        # 流式打印在台词末尾预留一个换行，接工具时改用统一的段落间距。
+        last = self.document().lastBlock()
+        if last.text().endswith("\u2028") or (not last.text() and last.previous().isValid()):
+            cursor = QTextCursor(self.document())
+            cursor.movePosition(QTextCursor.End)
+            cursor.deletePreviousChar()
         self.append(self._render_tool_status_html(
             tool_call_id,
             text if text is not None else self._tool_status_text(status, duration_sec), theater_link,
         ))
+        last = self.document().lastBlock()
+        self._space_tool_rows(last.previous() if last.previous().isValid() else last)
 
     def replace_tool_status(self, tool_call_id: str, text: str, theater_link=False) -> bool:
         """按链接定位状态文字，保留原字符样式、点击目标及其后已经显示的台词。"""
@@ -183,7 +400,7 @@ class ChatDisplay(QTextBrowser):
                     style = fragment.charFormat()
                     if theater_link:
                         style.setFontWeight(QFont.Bold)
-                    cursor.insertText(text, style)
+                    cursor.insertText(TOOL_PREFIX + text, style)
                     if theater_link and not self._has_open_link(block, tool_call_id):
                         cursor.insertHtml(self._theater_link_html(tool_call_id))
                     return True
@@ -286,7 +503,9 @@ class ChatDisplay(QTextBrowser):
         if not self._stream_timer.isActive():
             return
         self._stream_timer.stop()
-        cursor = self.textCursor()
+        bar = self.verticalScrollBar()
+        follow = bar.value() >= bar.maximum() - 1
+        cursor = QTextCursor(self.document())
         cursor.movePosition(QTextCursor.End)
         if self._stream_index < len(self._stream_text):
             cursor.insertText(
@@ -296,8 +515,8 @@ class ChatDisplay(QTextBrowser):
             self._stream_index = len(self._stream_text)
         self._insert_stream_translation(cursor)
         self._insert_stream_feedback(cursor)
-        self.setTextCursor(cursor)
-        self.moveCursor(QTextCursor.End)
+        if follow:
+            bar.setValue(bar.maximum())
         self._clear_stream_buffer()
         self.streamFinished.emit()
 
@@ -377,7 +596,7 @@ class ChatDisplay(QTextBrowser):
 
     def _append_message_streaming(self, message: Message, msg_index: int, interval_ms: int) -> None:
         """追加消息标题，并启动正文的逐字打印。"""
-        self.append(self._render_message_header_html(message, msg_index))
+        self._append_message_html(self._render_message_header_html(message, msg_index))
         self._stream_text = f"{message.text}\n"
         self._stream_translation = message.translation or ""
         self._stream_anchor_href = self._message_anchor_href(message, msg_index)
@@ -386,7 +605,9 @@ class ChatDisplay(QTextBrowser):
 
     def _stream_next_character(self) -> None:
         """打印流式正文的下一个字符，或在末尾插入翻译。"""
-        cursor = self.textCursor()
+        bar = self.verticalScrollBar()
+        follow = bar.value() >= bar.maximum() - 1
+        cursor = QTextCursor(self.document())
         # 如果在打印外文原文：逐个字符打印
         if self._stream_index < len(self._stream_text):
             cursor.movePosition(QTextCursor.End)
@@ -394,7 +615,8 @@ class ChatDisplay(QTextBrowser):
                 self._stream_text[self._stream_index],
                 self._body_character_format(self._stream_anchor_href),
             )
-            self.setTextCursor(cursor)
+            if follow:
+                bar.setValue(bar.maximum())
             self._stream_index += 1
             return
 
@@ -403,7 +625,8 @@ class ChatDisplay(QTextBrowser):
         cursor.movePosition(QTextCursor.End)
         self._insert_stream_translation(cursor)
         self._insert_stream_feedback(cursor)
-        self.moveCursor(QTextCursor.End)
+        if follow:
+            bar.setValue(bar.maximum())
         self._clear_stream_buffer()
         self.streamFinished.emit()
 
@@ -562,21 +785,33 @@ class ChatDisplay(QTextBrowser):
     def _render_tool_record_html(self, record: dict[str, object]) -> str:
         """将持久化的工具调用记录渲染成 HTML。"""
         from ui_qt.theater_link import saved_target
-        return self._render_tool_status_html(str(record.get("tool_call_id") or ""),
+        return self._render_tool_status_html(tool_link_id(record),
                                              self.tool_record_status(record), bool(saved_target(record)))
 
     @staticmethod
     def tool_record_status(record: dict[str, object]) -> str:
         """为实时与历史记录生成一致的工具状态行。"""
-        from ui_constants import tool_name_chi_mapping
         name = str(record.get("tool_name") or "")
         if name in {"create_theater_script", "continue_theater_script"} and record.get("result_content"):
             return str(record["result_content"]).splitlines()[0]
-        if record.get("ok") is False:
-            return f"<{tool_name_chi_mapping.get(name, name)}失败>"
-        if name in {"read_url", "web_search", "deepseek_web_search", "deepseek_read_url", "deepseek_citations"} and record.get("status") == "completed":
-            return f"<{tool_name_chi_mapping.get(name, name)}>"
-        return ChatDisplay._tool_status_text(str(record.get("status") or "running"), float(record.get("duration_sec") or 0))
+        label = tool_label(name)
+        actor = record.get("actor") or ""
+        if record.get("status") == "interrupted":
+            return f"{label}已中断，结果未知"
+        if record.get("status") == "running":
+            if name == "start_lottery":
+                return f"{actor}正向你发起一次抽签游戏…"
+            return f"{actor}正在{label}…"
+        if name.startswith("deepseek_") and record.get("ok") is not False:
+            return label
+        state = "失败" if record.get("ok") is False else "完成"
+        duration = record.get("duration_sec")
+        elapsed = f" · {duration:.2f} 秒" if isinstance(duration, (float, int)) else ""
+        if state == "完成" and name == "start_lottery":
+            return f"{actor}向你发起了一次抽签游戏{elapsed}"
+        if state == "完成" and name == "change_character_live2d":
+            return f"已发起换装{elapsed}"
+        return f"{label}{state}{elapsed}"
 
     @staticmethod
     def _render_attachments_html(message: Message) -> str:
@@ -657,7 +892,7 @@ class ChatDisplay(QTextBrowser):
 
     def _render_tool_status_html(self, tool_call_id: str, text: str, theater_link=False) -> str:
         """根据工具调用 ID 和展示文本生成状态行 HTML。"""
-        safe_text = html.escape(text)
+        safe_text = html.escape(TOOL_PREFIX + text)
         style = (
             f"color: {self._theme_palette.text_secondary}; "
             "font-size: normal; font-style: normal;"
@@ -680,16 +915,6 @@ class ChatDisplay(QTextBrowser):
         if status == "completed":
             return f"<工具调用完成 {duration_sec:.2f}秒>"
         return "<正在调用工具...>"
-
-    @staticmethod
-    def _tool_records_by_message_index(chat: Chat) -> dict[int, list[dict[str, object]]]:
-        """按消息索引分组当前对话中的工具调用记录。"""
-        records_by_index: dict[int, list[dict[str, object]]] = {}
-        for record in chat.get_tool_call_record_dicts():
-            msg_index = record.get("message_index")
-            if isinstance(msg_index, int):
-                records_by_index.setdefault(msg_index, []).append(record)
-        return records_by_index
 
     @staticmethod
     def _user_persona_name_from_chat(chat: Chat) -> str | None:
@@ -761,6 +986,11 @@ class ChatDisplay(QTextBrowser):
     def _on_anchor_clicked(self, anchor_url: QUrl) -> None:
         """把聊天框中的链接点击转换成语义化信号。"""
         url_text = anchor_url.toString()
+        if url_text.startswith("toolgroup:"):
+            key = url_text[len("toolgroup:"):]
+            if key in self._groups:
+                self._replace_group(key, self._groups[key])
+            return
         if url_text.startswith("feedback:"):
             index = self._message_index_from_url(url_text)
             rating = url_text.split(":", 1)[1].split("?", 1)[0]

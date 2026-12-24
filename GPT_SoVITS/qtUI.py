@@ -95,7 +95,7 @@ from chat.rolling_summary import (
     invalidate_rolling_summary_from_message_index,
 )
 from emotion_enum import EmotionEnum
-from ui_qt.components.chat_display import ChatDisplay
+from ui_qt.components.chat_display import ChatDisplay, tool_link_id
 from ui_qt.components.chat_sidebar import ChatSidebarMode, ChatSidebarToolbar, ChatSidebarView
 from ui_qt.components.context_usage_indicator import (
     ContextUsageIndicator,
@@ -454,7 +454,7 @@ class ToolCallInfoDialog(QDialog):
             if summary:
                 result_content = result_content.replace("\n" + summary + "\n", "\n", 1)
 
-        status_text = "工具运行中..."
+        status_text = "已中断，结果未知" if status == "interrupted" else "工具运行中..."
         if status == "completed":
             status_text = "执行失败" if record.get("ok") is False else "运行完成"
             if duration is not None:
@@ -3501,37 +3501,31 @@ class ChatGUI(QWidget):
 
     def _load_tool_call_records_cache(self):
         self.tool_call_records_cache = {}
-        records = self.current_chat.get_tool_call_record_dicts()
-        for one in records:
+        for entry in self.current_chat.display_entries():
+            one = entry.tool
+            if one is None:
+                continue
             tool_call_id = str(one.get("tool_call_id") or "")
             if tool_call_id:
-                self.tool_call_records_cache[tool_call_id] = one
-
-    def _append_tool_status_line(self, tool_call_id: str, text: str, status: str = "running"):
-        self.chat_display.append_tool_status_line(tool_call_id, text, status=status)
+                self.tool_call_records_cache[tool_link_id(one)] = one
 
     def _handle_tool_call_start_event(self, payload: dict):
         tool_call_id = str(payload.get("tool_call_id") or "")
         if not tool_call_id:
             return
-        self.tool_call_records_cache[tool_call_id] = payload
+        self.tool_call_records_cache[tool_link_id(payload)] = payload
         tool_name = str(payload.get("tool_name") or "unknown")
-        self._append_tool_status_line(tool_call_id, f"<正在调用工具...>", status="running")
+        self.chat_display.show_tool_record(dict(payload, actor=self.current_character.character_name))
         self._update_pet_tool_activity(tool_call_id, tool_name, True)
 
     def _handle_tool_call_update_event(self, payload: dict):
         tool_call_id = str(payload.get("tool_call_id") or "")
         if not tool_call_id:
             return
-        self.tool_call_records_cache[tool_call_id] = payload
+        self.tool_call_records_cache[tool_link_id(payload)] = payload
         tool_name = str(payload.get("tool_name") or "unknown")
-        text = self.chat_display.tool_record_status(payload)
         running = payload.get("status") == "running"
-        from ui_qt.theater_link import saved_target
-        if saved_target(payload):
-            self.chat_display.append_tool_status_line(tool_call_id, text, status="completed", theater_link=True)
-        else:
-            self._append_tool_status_line(tool_call_id, text, status="running" if running else "completed")
+        self.chat_display.show_tool_record(dict(payload, actor=self.current_character.character_name))
         if not running:
             self._update_pet_tool_activity(tool_call_id, tool_name, False)
 
@@ -4559,6 +4553,7 @@ class ChatGUI(QWidget):
             end=msg_index + 1,
             prompt="确定删除这条消息吗？",
             success_message="已删除消息",
+            preserve_tools=True,
         )
 
     def delete_turn(self, msg_index: int) -> None:
@@ -4757,6 +4752,7 @@ class ChatGUI(QWidget):
             start,
             end,
             should_delete_audio,
+            regenerate=True,
         )
         self._send_user_message_payload(
             user_text,
@@ -4772,6 +4768,7 @@ class ChatGUI(QWidget):
         end: int,
         prompt: str,
         success_message: str,
+        preserve_tools: bool = False,
     ) -> None:
         """删除当前对话中的消息范围，并统一处理音频清理和界面刷新。"""
         if not self._ensure_delete_operation_allowed("删除"):
@@ -4793,6 +4790,7 @@ class ChatGUI(QWidget):
             start,
             end,
             should_delete_audio,
+            preserve_tools=preserve_tools,
         )
         self._show_delete_success_message(success_message, audio_failed)
 
@@ -4801,9 +4799,10 @@ class ChatGUI(QWidget):
         start: int,
         end: int,
         should_delete_audio: bool,
+        *, preserve_tools: bool = False, regenerate: bool = False,
     ) -> bool:
         """执行当前对话的消息范围删除，并返回是否存在音频删除失败。"""
-        result = self.current_chat.delete_message_range(start, end)
+        result = self.current_chat.delete_message_range(start, end, preserve_tools=preserve_tools, regenerate=regenerate)
         audio_failed = self._delete_audio_for_messages_if_requested(
             result.deleted_messages,
             should_delete_audio,
@@ -5021,6 +5020,10 @@ class ChatGUI(QWidget):
             if isinstance(record, dict):
                 self.worldbook_control.accept_diagnostic(chat_id, record)
             return
+        if event_type == "tool_executing":
+            if self._is_active_turn_payload(payload) and payload.get("chat_id") == self.current_chat_id:
+                self.chat_display.tool_executing(payload)
+            return
         if event_type in {"tool_call_started", "tool_call_updated"}:
             chat_id = str(payload.get("chat_id") or self.current_chat_id)
             if chat_id != self.current_chat_id:
@@ -5143,6 +5146,8 @@ class ChatGUI(QWidget):
         display_msg_index = message_index if message_index >= 0 else len(chat.message_list)
         # 先结束旧的用户输入打印，再绑定当前回复，防止把旧信号误认为本段完成。
         self.chat_display.finish_stream_now()
+        if payload.get("final_reply") and event_type == "assistant_segment_started":
+            self.chat_display.begin_final_reply(chat, payload["turn_id"])
         if event_type == "assistant_segment_started":
             self._streaming_segment = dict(payload)
             if runtime is not None:
@@ -5170,6 +5175,9 @@ class ChatGUI(QWidget):
         self.active_chat_id = chat_id
         self.active_turn_id = turn_id
         self.active_turn_phase = phase
+        if phase == "llm" and chat_id == self.current_chat_id:
+            self.chat_display.begin_activity(turn_id, self.current_character.character_name,
+                                             self.current_character.character_folder_name)
         # 一轮对话中可能涉及多条消息，active_turn_message_indices 用于记录这些消息的索引，以便在需要时进行统一处理（如标记无语音等）
         self.active_turn_message_indices = set()
         self._refresh_send_button_state()
@@ -5178,6 +5186,7 @@ class ChatGUI(QWidget):
         """
         清除当前正在处理的对话轮次。
         """
+        self.chat_display.end_activity()
         self.active_chat_id = None
         self.active_turn_id = None
         self.active_turn_phase = None
