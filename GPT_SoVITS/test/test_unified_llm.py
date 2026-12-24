@@ -272,3 +272,23 @@ def test_modelscope_policy_preserved_at_shared_entry(exhausted: bool) -> None:
     else:
         assert generate(LLMRequest([]), connection, transport=transport).text == "完成"
         assert len(attempts) == 2
+
+
+def test_monthly_cap_is_not_transient_rate_limit():
+    """月度消费上限与普通限流分开，捕获的运行环境探测异常不得进入错误链。"""
+    from llm.errors import normalize_error
+
+    async def fail(request, connection):
+        """模拟流式请求上游返回消费上限。"""
+        error = RuntimeError("MidStreamFallbackError: Your project has exceeded its monthly spending cap.")
+        error.status_code = 429
+        raise error
+
+    with pytest.raises(LLMError) as caught:
+        generate(LLMRequest([]), config(), transport=fail)
+    error = caught.value
+    assert error.code == "quota" and error.status_code == 429 and "月度消费上限" in str(error)
+    assert error.__cause__.__context__ is None
+    transient = RuntimeError("Please retry later")
+    transient.status_code = 429
+    assert normalize_error(transient).code == "rate_limit"

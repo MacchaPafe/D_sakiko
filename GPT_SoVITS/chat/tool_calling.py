@@ -1768,8 +1768,17 @@ class WebSearchTool:
 
         response = requests.post(url, headers=headers, json=payload, timeout=12)
         response.raise_for_status()
-        data = response.json()
-
+        try:
+            data = response.json()
+        except ValueError as exc:
+            raise ValueError("博查搜索服务返回的内容不是有效 JSON。") from exc
+        if not isinstance(data, dict):
+            raise ValueError("博查搜索服务返回了无法识别的结果。")
+        # HTTP 成功时仍可能收到业务错误，不能把错误当成“查无结果”。
+        code = data.get("code")
+        if data.get("error") or data.get("success") is False or (code is not None and str(code) not in {"0", "200"}):
+            detail = f"（错误码 {code}）" if str(code).isdigit() else ""
+            raise ValueError(f"博查搜索服务报告请求失败{detail}。")
         raw_items = data.get("data") or data.get("results") or data
         return WebSearchTool._normalize_search_items(raw_items, top_k=top_k)
 

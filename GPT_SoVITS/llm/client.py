@@ -64,6 +64,8 @@ async def _run(request: LLMRequest, config: LLMConfig, cancel: CancellationToken
                             raise LLMError("cancelled", "生成已停止。")
                         await asyncio.sleep(0.05)
                     continue
+            if error is exc:
+                raise
             raise error from exc
         finally:
             if not task.done():
@@ -80,7 +82,10 @@ def generate(request: LLMRequest, config: LLMConfig,
     try:
         asyncio.get_running_loop()
     except RuntimeError:
-        return asyncio.run(_run(request, config, token, operation))
-    # 界面/服务调用者可能已经拥有事件循环，不能在同一线程嵌套运行它。
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(lambda: asyncio.run(_run(request, config, token, operation))).result()
+        # 检测无运行中事件循环是正常路径，离开 except 再执行请求，避免污染异常链。
+        pass
+    else:
+        # 异步宿主不能在同一线程嵌套事件循环。
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(lambda: asyncio.run(_run(request, config, token, operation))).result()
+    return asyncio.run(_run(request, config, token, operation))

@@ -223,3 +223,47 @@ def test_web_protocol_round_trip_and_display_are_separate() -> None:
     assert "server_tool_calls" not in build_messages(follow, replace(FLASH, api_key="other"))[-1]
     follow.messages.insert(0, {"role": "system", "content": "changed"})
     assert "server_tool_calls" not in build_messages(follow, FLASH)[-1]
+
+
+def test_search_denied_then_reader_missing_dependency():
+    """复现搜索被拒后独立读网页失败，模型与详情都保留原有诊断信息。"""
+    replies = iter([("web_search", '{"query":"公告"}'), ("read_url", '{"url":"https://example.org"}')])
+
+    def complete(**kwargs):
+        """按顺序提供两次工具调用，最后正常收尾。"""
+        item = next(replies, None)
+        if item is None:
+            return LLMResult(text="结束")
+        name, args = item
+        return LLMResult(tool_calls=[dict(id=name, type="function", function=dict(name=name, arguments=args))])
+
+    denied = requests.Response()
+    denied.status_code = 403
+    denied.url = "https://example.org/search"
+    runtime = ToolCallingAgentRuntime(complete, debug=False)
+    try:
+        with patch("chat.tool_calling.requests.post", return_value=denied), patch(
+            "chat.web_reader._fetch", side_effect=ModuleNotFoundError("No module named 'bs4'")
+        ):
+            result = runtime.run("m", [], enabled_general_tools=frozenset({"web_search"}), web_backend="bocha")
+    finally:
+        runtime._executor.shutdown()
+    assert result.visible_tool_errors == 2 and result.final_content == "结束"
+    assert len(result.tool_execution_records) == 2
+    for row, expected in zip(result.tool_execution_records, ["403", "bs4"]):
+        assert row["ok"] is False
+        for key in ("result_content", "raw_result_content"):
+            assert expected in row[key] and "traceback" in row[key]
+    assert all("traceback" in message["content"] for message in result.messages if message["role"] == "tool")
+
+
+def test_search_rejected_payload_is_not_empty_success():
+    """HTTP 成功返回业务错误与合法零命中必须区分。"""
+    from chat.tool_calling import WebSearchTool
+    with patch("chat.tool_calling.requests.post") as post:
+        response = post.return_value
+        response.json.return_value = {"code": 403, "data": None}
+        with pytest.raises(ValueError, match="403"):
+            WebSearchTool._search_bocha("公告", 5)
+        response.json.return_value = {"code": 200, "data": {"webPages": {"value": []}}}
+        assert WebSearchTool._search_bocha("公告", 5) == []

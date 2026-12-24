@@ -84,6 +84,8 @@ def normalize_error(error: Exception) -> LLMError:
         code = "timeout"
     elif status == 401 or "authentication" in name:
         code = "authentication"
+    elif "exceeded its monthly spending cap" in message.lower():
+        code, message = "quota", "当前模型所属项目已达到月度消费上限，请检查服务商的项目额度或切换模型。"
     elif status == 402 or "insufficient" in message.lower():
         code = "quota"
     elif status == 429 or "ratelimit" in name:
