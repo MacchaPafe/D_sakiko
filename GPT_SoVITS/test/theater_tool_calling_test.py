@@ -227,7 +227,7 @@ def test_status_replaces_in_place(app):
     display.append("保留我")
     for text in ("编写中", "正在保存", "甲创建了新剧本《雨夜》"):
         display.append_tool_status_line("job", text)
-        assert display.toPlainText().splitlines() == [text, "保留我"]
+        assert display.toPlainText().splitlines() == ["› " + text, "保留我"]
     display.close()
 
 
@@ -303,11 +303,13 @@ def test_desktop_submission_lifecycle(actors, archive, case, monkeypatch):
         submit = call("submit", SUBMIT, {"lines": [line], "summary": "雨夜相遇"})
         if len(requests) == 1:
             assert names == [tool] and kwargs["timeout"] == 30
+            assert "prelude" in kwargs["tools"][0]["function"]["parameters"]["required"]
             calls = [call("apply", tool, {"chat_id": "id0"} if extending else {})]
             if case == "same_response":
                 calls.append(call("premature", SUBMIT, {"lines": [line], "summary": "不应写入"}))
         elif len(requests) == 2:
             assert names == [SUBMIT] and kwargs["timeout"] == 180
+            assert "prelude" not in kwargs["tools"][0]["function"]["parameters"]["properties"]
             assert "用户修改后的最终构想" in str(kwargs["messages"])
             if extending:
                 assert "秘密の台詞" in str(kwargs["messages"])
@@ -337,11 +339,11 @@ def test_desktop_submission_lifecycle(actors, archive, case, monkeypatch):
         chat.record_model_response(result)
         return result
 
-    def interim(text, calls, placeholder, response):
-        """模拟普通过渡消息的展示和工具卡绑定。"""
-        chat.add_message(Message("甲", "...", "", EmotionEnum.HAPPINESS, "NO_AUDIO"))
+    def interim(text, calls, silent, response):
+        """静默申请也要保留后续创作进度和最终链接。"""
+        assert silent and not text
         for c in calls:
-            engine._record_tool_call_started(queue, c.tool_call_id, c.name, c.arguments, 1)
+            engine._record_tool_call_started(queue, c.tool_call_id, c.name, c.arguments, -1)
 
     runtime = ToolCallingAgentRuntime(llm_completion=completion, tool_registry=ToolRegistry(),
                                       on_tool_result=engine._persist_tool_result)

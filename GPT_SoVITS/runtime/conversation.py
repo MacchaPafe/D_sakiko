@@ -9,6 +9,11 @@ import threading
 from typing import TYPE_CHECKING, cast
 import uuid
 
+from llm.errors import LLMError
+
+# 单段动作已有 60 秒保护，额外留出合成、展示和调度时间。超时只能停止，不能放行。
+INTERIM_TIMEOUT_PER_LINE = 120.0
+
 if TYPE_CHECKING:
     from audio_generator import VoiceTaskHandle, WorkerCommand
     from character import CharacterAttributes
@@ -32,6 +37,10 @@ class RuntimeEventSink:
 
     def put(self, event):
         self.runtime.accept_event(event)
+
+    def track_interim(self, payload):
+        """在投递给语音线程之前登记本批台词，避免漏掉快速回执。"""
+        return self.runtime.track_interim(payload)
 
 
 class RuntimeInputQueue:
@@ -65,6 +74,9 @@ class ConversationRuntime:
         self.presentation = presentation
         self.chat_manager = engine.chat_manager
         self._lock = threading.RLock()
+        self._interim_condition = threading.Condition(self._lock)
+        self._interim_lines: set[str] = set()
+        self._interim_failed = False
         self.active = None
         self._replaying: bool = False
         self._pending = set()
@@ -192,6 +204,40 @@ class ConversationRuntime:
                 self.cancel()
             self.commands.put(dict(type="switch_chat", chat_id=chat_id))
 
+    def track_interim(self, payload):
+        """为一批过渡语创建等待函数。先登记全部稳定行 ID，实际段号由播放队列分配。"""
+        lines = {segment["line_id"] for segment in payload["segments"]}
+        if not lines or not all(lines) or len(lines) != len(payload["segments"]):
+            raise ValueError("等待播放的台词缺少唯一身份。")
+        timeout = INTERIM_TIMEOUT_PER_LINE * len(lines)
+        with self._lock:
+            if not self.matches(payload) or self._replaying:
+                raise LLMError("cancelled", "本轮对话已停止。")
+            if self._interim_lines:
+                raise RuntimeError("上一批过渡语尚未结束。")
+            self._interim_lines = lines
+            self._interim_failed = False
+            payload["wait_for_playback"] = True
+
+        def wait():
+            """等待实际演出完成，停止、失败及丢失回执均不得触发后续操作。"""
+            with self._interim_condition:
+                ready = self._interim_condition.wait_for(
+                    lambda: not lines or not self.matches(payload) or self._generation_done, timeout)
+                if not self.matches(payload) or self._generation_done:
+                    raise LLMError("cancelled", "本轮对话已停止。")
+                if not ready:
+                    self.presentation.put(dict(type="cancel_turn", chat_id=self.active[0], turn_id=self.active[1]))
+                    self._pending.clear()
+                    self._segments.clear()
+                    self._started_segments.clear()
+                    lines.clear()
+                    raise LLMError("playback_timeout", "等待过渡语播放超时，后续操作已停止。")
+                if self._interim_failed:
+                    raise LLMError("playback_failed", "过渡语未能完整播放，后续操作已停止。")
+
+        return wait
+
     def cancel(self):
         with self._lock:
             if self.active is None:
@@ -216,6 +262,8 @@ class ConversationRuntime:
             )
             self.active = None
             self._replaying = False
+            self._interim_lines.clear()
+            self._interim_condition.notify_all()
             self._pending.clear()
             self._segments.clear()
             self._started_segments.clear()
@@ -234,6 +282,7 @@ class ConversationRuntime:
                     break
             visible = copy(chat)
             visible.message_list = chat.message_list[:end]
+            visible._display_source = chat
             return visible
 
     def text_display_finished(self, event):
@@ -264,6 +313,8 @@ class ConversationRuntime:
             if event.get("type") == "assistant_turn_complete":
                 if self.matches(event):
                     self._generation_done = True
+                    self._interim_lines.clear()
+                    self._interim_condition.notify_all()
                     self._status = str(event.get("status") or "ok")
                     self._finish_if_ready()
                 return
@@ -286,7 +337,14 @@ class ConversationRuntime:
                 return
             if event.get("type") in ("playback_complete", "playback_failed"):
                 self._pending.discard(segment_id)
-                self._segments.pop(segment_id, None)
+                segment = self._segments.pop(segment_id, {})
+                # 以本地登记的段号反查台词，不能信任外部事件自报的行 ID。
+                line_id = segment.get("line_id")
+                if line_id in self._interim_lines:
+                    self._interim_lines.remove(line_id)
+                    self._interim_failed |= event["type"] == "playback_failed"
+                    if not self._interim_lines:
+                        self._interim_condition.notify_all()
                 self._started_segments.discard(segment_id)
                 if event.get("type") == "playback_failed":
                     self.events.put(
@@ -508,9 +566,13 @@ class ConversationRuntime:
         stream_audio: bool = False,
     ) -> dict[str, object]:
         """在当前轮内登记演出，声音流与完成回执共用段落编号。"""
+        if payload.get("wait_for_playback") and segment.get("line_id") not in self._interim_lines:
+            # 停止或超时后迟到的合成结果不得重新启动表演。
+            return {}
         self._sequence += 1
         event = dict(
             type="assistant_segment_ready",
+            final_reply=bool(payload.get("turn_complete", True)),
             chat_id=payload["chat_id"],
             turn_id=payload["turn_id"],
             segment_id=self._sequence,
@@ -537,7 +599,7 @@ class ConversationRuntime:
     def process_response(self, payload):
         """在 TTS 工作线程中逐段处理，返回路径与轮次绑定，不依赖共享 audio_file_path。"""
         with self._lock:
-            if not self.matches(payload):
+            if not self.matches(payload) or (payload.get("wait_for_playback") and not self._interim_lines):
                 return
             character = self.characters.get(str(payload.get("character_name") or ""))
             segments = payload.get("segments")
@@ -575,6 +637,10 @@ class ConversationRuntime:
         for index, segment in enumerate(segments):
             if not isinstance(segment, dict) or not self.matches(payload):
                 continue
+            if payload.get("wait_for_playback"):
+                with self._lock:
+                    if segment.get("line_id") not in self._interim_lines:
+                        return
             if optimized and index == 0:
                 command = self._prepare_speech(payload, character, segment, index, len(segments), voice_options)
                 if command is not None and self._play_first_audio(payload, segment, command):

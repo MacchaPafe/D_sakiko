@@ -61,7 +61,9 @@ def handle_model_response_payload(payload: dict[str, object]) -> None:
         conversation_runtime.accept_event(dict(payload, type='assistant_turn_complete', status='error'))
     finally:
         clear_text_generating_flag_if_needed()
-        is_audio_play_complete.put('yes')
+        # 等待演出的过渡语只消费自己的回执，不把旧队列信号遗留给下一批。
+        if not payload.get("wait_for_playback"):
+            is_audio_play_complete.put('yes')
 
 
 def merge_short_sentences(sentences, min_length=25):

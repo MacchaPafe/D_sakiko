@@ -155,6 +155,7 @@ class ToolCallRecordMeta:
     started_at: int = 0
     updated_at: int = 0
     ok: bool | None = None
+    turn_id: str = ""
 
     @classmethod
     def from_dict(cls, data: object) -> "ToolCallRecordMeta":
@@ -162,6 +163,7 @@ class ToolCallRecordMeta:
         mapping = _as_mapping(data)
         return cls(
             tool_call_id=_as_str(mapping.get("tool_call_id")),
+            turn_id=_as_str(mapping.get("turn_id")),
             tool_name=_as_str(mapping.get("tool_name"), "unknown"),
             arguments=dict(_as_mapping(mapping.get("arguments"))),
             message_index=_as_int(mapping.get("message_index"), -1),
@@ -188,6 +190,8 @@ class ToolCallRecordMeta:
             "started_at": self.started_at,
             "updated_at": self.updated_at,
         }
+        if self.turn_id:
+            data["turn_id"] = self.turn_id
         if self.ok is not None:
             data["ok"] = self.ok
         return data

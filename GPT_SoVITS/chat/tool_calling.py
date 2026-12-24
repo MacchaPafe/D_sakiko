@@ -4,6 +4,7 @@ import concurrent.futures
 import dataclasses
 import datetime
 import glob
+import inspect
 import json
 import os
 from pathlib import Path
@@ -21,12 +22,21 @@ import requests
 from log import get_logger
 
 from chat.api_usage_tool import register_api_usage_tool
+from chat.tool_prelude import (
+    add_prelude_parameter, business_arguments, choose_interim_text, with_prelude_prompt,
+)
 
 
 ToolHandler = Callable[[Dict[str, Any]], Any]
 ToolDisplayFormatter = Callable[[object], str]
 LLMCompletionFn = Callable[..., Any]
 InterimMessageCallback = Callable[..., Any]
+
+# 顺序工具循环只在首次遇到这些可见操作时等待本次响应的完整演出。
+PLAYBACK_TOOLS = frozenset({
+    "change_character_live2d", "start_lottery", "create_theater_script",
+    "continue_theater_script", "export_document",
+})
 
 
 DEFAULT_BOCHA_API_KEY = "sk-28078debe6d74828a57e63164fe0f23e"
@@ -362,12 +372,14 @@ class ToolCallingAgentRuntime:
         return str(response)
 
     def run(self, model, messages, llm_kwargs=None, on_interim_message=None, tool_overlay=None,
-            include_base_tools=True, enabled_general_tools=None, web_backend=None) -> AgentRunResult:
+            include_base_tools=True, enabled_general_tools=None, web_backend=None, on_tool_completed=None,
+            on_tool_executing=None) -> AgentRunResult:
         """运行一轮对话，确保网络中断、轮数耗尽等出口也会收回未使用的交稿权限。"""
         session = self._theater_session(tool_overlay, include_base_tools)
         try:
             return self._run_loop(model, messages, llm_kwargs, on_interim_message, tool_overlay,
-                                  include_base_tools, enabled_general_tools, web_backend)
+                                  include_base_tools, enabled_general_tools, web_backend, on_tool_completed,
+                                  on_tool_executing)
         finally:
             if session and session.submission and session.submission.result is None:
                 session.submission.fail("创作已停止，未保存剧本。" if session.cancelled()
@@ -389,6 +401,8 @@ class ToolCallingAgentRuntime:
         include_base_tools: bool = True,
         enabled_general_tools: frozenset[str] | None = None,
         web_backend: Literal["bocha", "deepseek"] | None = None,
+        on_tool_completed: Callable[[dict], None] | None = None,
+        on_tool_executing: Callable[[ToolCallRequest], None] | None = None,
     ) -> AgentRunResult:
         """
         执行 Agent 工具调用主循环（简化版的 ReAct 模式）。
@@ -454,7 +468,8 @@ class ToolCallingAgentRuntime:
                 options.pop("discard_first_segment", None)
             try:
                 response = self._call_llm(model=model, messages=history, llm_kwargs=options,
-                                          tool_registry=registry)
+                                          tool_registry=registry,
+                                          allow_prelude=on_interim_message is not None and not writing)
             except Exception as exc:
                 if writing and not session.cancelled():
                     timed_out = isinstance(exc, TimeoutError) or getattr(exc, "code", "") == "timeout"
@@ -473,40 +488,40 @@ class ToolCallingAgentRuntime:
                 pending_interim_future = None
 
             # 解析所有模型返回的工具调用，并筛选可见的内容
-            tool_calls = parsed.get("tool_calls", [])
-            if writing and (len(tool_calls) != 1 or tool_calls[0].name != "submit_theater_script"):
+            original_calls = parsed.get("tool_calls", [])
+            if writing and (len(original_calls) != 1 or original_calls[0].name != "submit_theater_script"):
                 from llm.errors import LLMError
                 failure = submission.fail("角色没有按要求单独交稿，未保存剧本。")
                 raise LLMError("invalid_submission", failure["message"])
-            visible_tool_calls = [
-                call
-                for call in tool_calls
-                if active_registry.channel_for(call.name) == "general-visible"
-            ]
-            # 寻找模型返回的过渡文本（可以不存在）
-            interim_text = parsed.get("interim_message")
-            interim_is_placeholder = False
-            if visible_tool_calls and not interim_text:
-                interim_text = "..."
-                interim_is_placeholder = True
-            # 如果存在过渡文本，则使用回调将其显示到 UI 界面中（并触发语音合成）。
-            if visible_tool_calls and interim_text and on_interim_message is not None:
-                # 异步执行回调（这通常会把文本塞进队列，触发 TTS 和前端更新），并保存句柄
-                def _invoke_callback(current_response: object = response) -> object:
-                    """冻结当前响应，后台回调不能借用下一次循环的响应身份。"""
+            # 历史和协议回传必须保留原始参数。回调、工具函数及其展示记录只接收业务参数。
+            tool_calls = []
+            visible_tool_calls = []
+            candidates = []
+            for call in original_calls:
+                if registry.channel_for(call.name) == "general-visible" and not writing:
+                    candidates.append(call.arguments.get("prelude"))
+                    call = dataclasses.replace(call, arguments=business_arguments(call.arguments))
+                    visible_tool_calls.append(call)
+                tool_calls.append(call)
+            interim_text = ""
+            if visible_tool_calls:
+                interim_text = choose_interim_text(parsed.get("interim_message") or "", candidates)
+            if visible_tool_calls and on_interim_message is not None:
+                # 同步登记本批工具及真实台词。只有播放回执需要后台等待，静默时不创建任务。
+                args = (interim_text, visible_tool_calls, not interim_text)
+                signature = inspect.signature(on_interim_message)
+                for count, kwargs in ((3, {"response": response}), (3, {}), (2, {}), (1, {})):
                     try:
-                        return on_interim_message(interim_text, visible_tool_calls, interim_is_placeholder,
-                                                  response=current_response)
+                        signature.bind(*args[:count], **kwargs)
                     except TypeError:
-                        try:
-                            return on_interim_message(interim_text, visible_tool_calls, interim_is_placeholder)
-                        except TypeError:
-                            try:
-                                return on_interim_message(interim_text, visible_tool_calls)
-                            except TypeError:
-                                return on_interim_message(interim_text)
-
-                pending_interim_future = self._executor.submit(_invoke_callback)
+                        continue
+                    if count > 1 or interim_text:
+                        wait = on_interim_message(*args[:count], **kwargs)
+                        if interim_text and callable(wait):
+                            pending_interim_future = self._executor.submit(wait)
+                    break
+                else:
+                    raise TypeError("过渡语回调参数不兼容")
 
             # 如果模型没有输出需要调用的工具，说明本轮为最终回复，直接结束循环退回 final_content
             if not tool_calls:
@@ -536,7 +551,7 @@ class ToolCallingAgentRuntime:
                             "arguments": json.dumps(call.arguments, ensure_ascii=False),
                         },
                     }
-                    for call in tool_calls
+                    for call in original_calls
                 ],
             }
 
@@ -562,12 +577,14 @@ class ToolCallingAgentRuntime:
                 is_hidden = active_registry.channel_for(call.name) != "general-visible"
                 if not is_hidden:
                     round_has_visible_tool = True
-                # 抽签窗口属于强交互型 UI，优先等待过渡文本播报完成后再弹出，避免体验割裂。
+                # 前置查询仍可并行，第一项等待操作通过后，本响应后续操作共享这次回执。
                 applying = session and call.name in ("create_theater_script", "continue_theater_script") and not is_hidden
-                if (applying or call.name == "start_lottery") and pending_interim_future is not None:
+                if not is_hidden and call.name in PLAYBACK_TOOLS and pending_interim_future is not None:
                     pending_interim_future.result()
                     pending_interim_future = None
 
+                if not is_hidden and on_tool_executing is not None:
+                    on_tool_executing(call)
                 started_at = time.time()
                 started_perf = time.perf_counter()
                 # 实际进行一个调用
@@ -615,6 +632,9 @@ class ToolCallingAgentRuntime:
                             "raw_result_content": recorded_output[:12000],
                         }
                     )
+
+                    if on_tool_completed is not None:
+                        on_tool_completed(tool_execution_records[-1])
 
                 self._log(
                     "工具调用结果 raw json:\n"
@@ -671,9 +691,17 @@ class ToolCallingAgentRuntime:
         messages: List[Dict[str, Any]],
         llm_kwargs: Dict[str, Any],
         tool_registry: ToolRegistry,
+        allow_prelude: bool = False,
     ) -> Any:
         """封装底层LiteLLM的接口请求，带上注册好的可用工具 Schema 以及当前聊天历史发送请求。"""
         tools_schema = tool_registry.build_tools_schema()
+        if allow_prelude:
+            visible = [schema["function"] for schema in tools_schema
+                       if tool_registry.channel_for(schema["function"]["name"]) == "general-visible"]
+            if visible:
+                messages = with_prelude_prompt(messages)
+                for function in visible:
+                    add_prelude_parameter(function)
         kwargs = {
             "model": model,
             "messages": messages,
@@ -833,7 +861,9 @@ class ToolCallingAgentRuntime:
                 "final_content": normalized,
             }
 
-        interim_message = str(payload.get("message") or payload.get("interim_message") or "")
+        interim_message = payload.get("message") or payload.get("interim_message") or ""
+        if not isinstance(interim_message, str):
+            interim_message = ""
         final_content: str
         if "final" in payload:
             final_content = str(payload["final"])

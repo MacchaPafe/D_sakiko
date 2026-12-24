@@ -60,7 +60,7 @@ from chat.rolling_summary import (
     trim_messages_for_emergency,
     trim_messages_with_sliding_window,
 )
-from chat.tool_calling import AgentRunResult, ToolCallingAgentRuntime
+from chat.tool_calling import AgentRunResult, PLAYBACK_TOOLS, ToolCallingAgentRuntime
 from emotion_enum import EmotionEnum
 from performance_types import PerformanceSelection, performance_payload
 from chat.output_contract import build_output_contract
@@ -1336,6 +1336,7 @@ class DSLocalAndVoiceGen:
                 if result.protocol.get("providerOptions", {}).get("deepseek"):
                     message_id = self.current_chat.response_message_id(result)
                     for display in web_displays(str(message_id), result.protocol["providerOptions"]):
+                        display["turn_id"] = turn_id
                         display["message_index"] = self.current_chat.find_last_real_user_message_index()
                         self.current_chat.append_tool_call_record(ToolCallRecordMeta.from_dict(display))
                         self._web_displays.append(display)
@@ -1436,6 +1437,14 @@ class DSLocalAndVoiceGen:
         chat = self.chat_manager.get_chat_by_id(chat_id)
         if chat is not None and chat.turns and chat.turns[-1]["id"] == turn_id:
             chat._timeline.finish_turn(status)
+            # 已返回的结果不回退，未收到回执的调用要结束运行态，不能宣称操作已取消。
+            for record in chat.get_tool_call_records():
+                if record.turn_id == turn_id and record.status == "running":
+                    record.status = "interrupted"
+                    record.result_content = "本轮已结束，工具结果未确认。"
+                    record.updated_at = int(time.time())
+                    self._emit_tool_ui_event(dp2qt_queue, TOOL_CALL_UPDATE_EVENT_PREFIX,
+                                             dict(record.to_dict(), chat_id=chat_id))
             try:
                 self.chat_manager.save()
             except Exception:
@@ -1887,6 +1896,9 @@ class DSLocalAndVoiceGen:
                 "请将上一条 assistant 候选回复转换为本轮最终回复。\n"
                 "上一条 assistant 仅是候选草稿，不代表格式正确；如果它已经是自然语言或格式不合格，"
                 "请转换为正确 JSON array，不要照抄错误格式。\n"
+                "如果草稿有多句，请保留各句实质内容，不要只返回第一句。情绪须改为以下允许值之一："
+                + "、".join(sorted(self._allowed_model_emotions())) + "。\n"
+                "本轮工具调用的 prelude 已经说给用户听了。如果草稿开头只是换个说法重复它，省去重复开场，保留后续新内容。\n"
                 "只输出符合 Machine Output Contract 的 JSON array。"
             ),
         })
@@ -1937,13 +1949,21 @@ class DSLocalAndVoiceGen:
         turns = getattr(self.current_chat, "turns", None)
         if not isinstance(turns, list):
             return
-        for turn in reversed(turns):
-            for message in reversed(turn["messages"]):
-                extensions = message.get("extensions", {})
-                if message.get("kind") == "assistant" and extensions.get("rawText") == raw:
-                    extensions["rejectedDialogue"] = True
-                    message.get("protocol", {})["invalidated"] = True
-                    return
+        if not turns:
+            return
+        # 只能拒收最新的未展示候选，不能误伤同文的历史台词或工具响应。
+        for message in reversed(turns[-1]["messages"]):
+            if message.get("kind") != "assistant":
+                continue
+            if any(part.get("kind") in {"dialogue", "tool-call"} for part in message.get("parts", [])):
+                return
+            extensions = message.get("extensions", {})
+            original = extensions.get("rawText", "")
+            # 工具循环会重排 JSON 字段，按相同的转换规则比较。
+            if original == raw or ToolCallingAgentRuntime._parse_content_json(original)["final_content"] == raw:
+                extensions["rejectedDialogue"] = True
+                message.get("protocol", {})["invalidated"] = True
+            return
 
     def _run_final_json_completion(
         self,
@@ -2027,6 +2047,7 @@ class DSLocalAndVoiceGen:
         now_ts = int(time.time())
         record = ToolCallRecordMeta(
             tool_call_id=tool_call_id,
+            turn_id=self.current_chat.turns[-1]["id"],
             tool_name=tool_name,
             arguments=dict(arguments),
             message_index=message_index,
@@ -2072,25 +2093,29 @@ class DSLocalAndVoiceGen:
                         break
                 break
 
+    def _before_visible_tool(self, queue, chat_id, turn_id, call):
+        """每项实际执行前再次检查停止请求，包括静默调用和刚结束等待的操作。"""
+        if self.is_turn_cancelled(chat_id, turn_id):
+            raise LLMError("cancelled", "本轮对话已停止。")
+        queue.put(dict(type="tool_executing", chat_id=chat_id, turn_id=turn_id,
+                       tool_name=call.name, tool_call_id=call.tool_call_id))
+
     def _build_interim_message_callback(self, text_queue, is_audio_play_complete, is_text_generating_queue, dp2qt_queue, chat_id: str, turn_id: str):
-        def _callback(interim_text: str, tool_calls: object = None, is_placeholder: bool = False,
-                      *, response: object = None) -> None:
+        """创建同步登记回调，真实台词入队后将等待操作交还工具循环。"""
+        def _callback(interim_text: str, tool_calls: object = None, silent: bool = False,
+                      *, response: object = None) -> Callable[[], None] | None:
             """把过渡台词按原模型响应身份入档，再交给已有语音链路。"""
-            #print("------------\n\n\n","收到 interim callback，文本内容：", interim_text)
-            # 如果收到取消信息，则不再让 LLM 生成，直接返回。
             if self.is_turn_cancelled(chat_id, turn_id):
                 return
             cleaned = (interim_text or "").strip()
             raw_tool_calls = tool_calls if isinstance(tool_calls, list) else []
-            has_tool_calls = len(raw_tool_calls) > 0
-            if has_tool_calls and not cleaned:
-                cleaned = "..."
-            if not cleaned:
+            if silent or not cleaned:
+                for call in raw_tool_calls:
+                    self._record_tool_call_started(dp2qt_queue, call.tool_call_id, call.name, call.arguments, -1)
                 return
 
             response_id = self.current_chat.response_message_id(response) if response is not None else None
 
-            fallback_no_audio = has_tool_calls and bool(is_placeholder)
             character_name = self.get_current_character().character_name
             added_msg_indices: list[int] = []
             try:
@@ -2109,7 +2134,7 @@ class DSLocalAndVoiceGen:
                             text=text,
                             translation=item.get('translation', ''),
                             emotion=EmotionEnum.from_string(item.get('emotion', 'happiness')),
-                            audio_path="NO_AUDIO" if fallback_no_audio else ("" if self.if_generate_audio else "NO_AUDIO")
+                            audio_path="" if self.if_generate_audio else "NO_AUDIO"
                         )
                         self.current_chat.add_message(msg, assistant_message_id=response_id)
                         added_msg_indices.append(len(self.current_chat.message_list) - 1)
@@ -2119,7 +2144,7 @@ class DSLocalAndVoiceGen:
                         text=parsed_data.get('text', cleaned),
                         translation=parsed_data.get('translation', ''),
                         emotion=EmotionEnum.from_string(parsed_data.get('emotion', 'happiness')),
-                        audio_path="NO_AUDIO" if fallback_no_audio else ("" if self.if_generate_audio else "NO_AUDIO")
+                        audio_path="" if self.if_generate_audio else "NO_AUDIO"
                     )
                     self.current_chat.add_message(msg, assistant_message_id=response_id)
                     added_msg_indices.append(len(self.current_chat.message_list) - 1)
@@ -2131,38 +2156,31 @@ class DSLocalAndVoiceGen:
                     text=cleaned,
                     translation="",
                     emotion=EmotionEnum.HAPPINESS,
-                    audio_path="NO_AUDIO" if fallback_no_audio else ("" if self.if_generate_audio else "NO_AUDIO")
+                    audio_path="" if self.if_generate_audio else "NO_AUDIO"
                 )
                 self.current_chat.add_message(assistant_msg, assistant_message_id=response_id)
                 added_msg_indices.append(len(self.current_chat.message_list) - 1)
 
-            if has_tool_calls and added_msg_indices:
-                bind_msg_index = added_msg_indices[0]
-                for one_call in raw_tool_calls:
-                    tool_call_id = str(getattr(one_call, "tool_call_id", "") or "")
-                    tool_name = str(getattr(one_call, "name", "") or "unknown")
-                    tool_arguments = getattr(one_call, "arguments", {})
-                    if not isinstance(tool_arguments, dict):
-                        tool_arguments = {}
-                    if tool_call_id:
-                        self._record_tool_call_started(
-                            dp2qt_queue=dp2qt_queue,
-                            tool_call_id=tool_call_id,
-                            tool_name=tool_name,
-                            arguments=tool_arguments,
-                            message_index=bind_msg_index,
-                        )
+            for call in raw_tool_calls:
+                self._record_tool_call_started(dp2qt_queue, call.tool_call_id, call.name, call.arguments,
+                                               added_msg_indices[-1])
 
-            # main2.main_thread 中 text_queue 与 is_text_generating_queue 是配对消费关系。
-            is_text_generating_queue.put('no_complete')
             segments = [
-                self._segment_from_message(index, self.current_chat.message_list[index], fallback_no_audio)
+                self._segment_from_message(index, self.current_chat.message_list[index], False)
                 for index in added_msg_indices
             ]
-            # 这条消息是 AI 生成的工具调用过渡消息，不是对话结束
-            # 手动设置 turn_complete=False
-            text_queue.put(self._build_model_response_payload(turn_id, character_name, segments, turn_complete=False))
-            self._wait_audio_turn_complete(is_audio_play_complete)
+            payload = self._build_model_response_payload(turn_id, character_name, segments, turn_complete=False)
+            if any(call.name in PLAYBACK_TOOLS for call in raw_tool_calls):
+                wait = dp2qt_queue.track_interim(payload)
+            else:
+                # 普通查询仍沿用原来的语音处理回执，不阻塞并行查询。
+                def wait():
+                    """消费本批语音线程的完成标记。"""
+                    self._wait_audio_turn_complete(is_audio_play_complete)
+
+            is_text_generating_queue.put('no_complete')
+            text_queue.put(payload)
+            return wait
 
         return _callback
 
@@ -2798,6 +2816,9 @@ class DSLocalAndVoiceGen:
                             **preview_options,
                         },
                         on_interim_message=interim_callback,
+                        on_tool_executing=lambda call: self._before_visible_tool(
+                            dp2qt_queue, active_chat_id, turn_id, call),
+                        on_tool_completed=lambda record: self._record_tool_call_completed(dp2qt_queue, record),
                         tool_overlay=self._turn_tool_overlay(
                             worldbook_tool_session, enabled_tools_snapshot, active_chat_id, turn_id, character_name, dp2qt_queue
                         ),
@@ -2821,9 +2842,6 @@ class DSLocalAndVoiceGen:
                 for display in self._web_displays:
                     payload = dict(display, chat_id=active_chat_id, turn_id=turn_id)
                     self._emit_tool_ui_event(dp2qt_queue, TOOL_CALL_UPDATE_EVENT_PREFIX, payload)
-                if tool_calling_enabled:
-                    for one_tool_exec in runtime_result.tool_execution_records:
-                        self._record_tool_call_completed(dp2qt_queue, one_tool_exec)
 
                 cleaned_text_of_model_response = runtime_result.final_content.strip()
                 if worldbook_diagnostic is not None:
@@ -2850,6 +2868,10 @@ class DSLocalAndVoiceGen:
                 if e.code == "cancelled":
                     self._clear_text_generating_flag_if_needed(is_text_generating_queue)
                     self._emit_turn_complete(dp2qt_queue, active_chat_id, turn_id, "cancelled")
+                elif e.code in ("playback_failed", "playback_timeout"):
+                    self._clear_text_generating_flag_if_needed(is_text_generating_queue)
+                    self._emit_turn_error(dp2qt_queue, active_chat_id, turn_id, str(e))
+                    self._emit_turn_complete(dp2qt_queue, active_chat_id, turn_id, "error")
                 else:
                     self._report_model_exception(dp2qt_queue, active_chat_id, turn_id,
                                                  is_text_generating_queue, str(e), e)

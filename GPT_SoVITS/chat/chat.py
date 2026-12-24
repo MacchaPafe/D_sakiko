@@ -15,7 +15,7 @@ from abc import ABC, abstractmethod
 from datetime import datetime
 from pathlib import Path
 from typing import Callable, Dict, Optional, List, Union, Any, Iterable, Literal, Sequence
-from .archive import Timeline, VisibleMessages, legacy_archive, python_meta, object_dict
+from .archive import DisplayEntry, Timeline, VisibleMessages, legacy_archive, python_meta, object_dict
 import json
 import threading
 
@@ -973,13 +973,21 @@ class Chat:
                         continue
                     lines = [line for part in records(message.get("parts")) for line in records(part.get("lines"))]
                     text = str(object_dict(message.get("extensions")).get("rawText", ""))
-                    if protocol.get("invalidated") or not text:
+                    call_parts = [part for part in records(message.get("parts")) if part.get("kind") == "tool-call"]
+                    # prelude 已保存在工具参数中。原生正文为空时不能再把同一句台词投影成正文。
+                    has_prelude = any("prelude" in object_dict(part.get("arguments")) for part in call_parts)
+                    if protocol.get("invalidated") or (not text and not has_prelude):
                         payload = [json.loads(visible[line["id"]].to_llm_query("assistant"))
                                    for line in lines if line["id"] in visible]
                         text = json.dumps(payload, ensure_ascii=False) if payload else ""
-                    calls = [{"id": part["callId"], "type": "function", "function": {
-                        "name": part["toolName"], "arguments": json.dumps(part.get("arguments", {}), ensure_ascii=False)}}
-                        for part in records(message.get("parts")) if part.get("kind") == "tool-call"]
+                    calls = []
+                    for part in call_parts:
+                        arguments = part.get("arguments", {})
+                        if protocol.get("invalidated") and "prelude" in object_dict(arguments):
+                            # 编辑或删除后只回传当前可见台词，不把旧原文从参数里重新带回来。
+                            arguments = dict(arguments, prelude=None)
+                        calls.append({"id": part["callId"], "type": "function", "function": {
+                            "name": part["toolName"], "arguments": json.dumps(arguments, ensure_ascii=False)}})
                     if text or calls or protocol:
                         item: dict[str, object] = {"role": "assistant", "content": text, "_turn": turn["id"]}
                         if calls:
@@ -1069,18 +1077,23 @@ class Chat:
 
     def delete_message_at(self, message_index: int) -> DeleteMessagesResult:
         """删除指定索引处的单条消息。"""
-        return self.delete_message_range(message_index, message_index + 1)
+        return self.delete_message_range(message_index, message_index + 1, preserve_tools=True)
 
     def delete_turn_at(self, message_index: int) -> DeleteMessagesResult:
         """删除指定消息所属的完整普通聊天轮次。"""
         message_range = self.find_turn_range(message_index)
         return self.delete_message_range(message_range.start, message_range.end)
 
-    def delete_message_range(self, start: int, end: int) -> DeleteMessagesResult:
+    def delete_message_range(self, start: int, end: int, *, preserve_tools: bool = False,
+                             regenerate: bool = False) -> DeleteMessagesResult:
         """删除消息范围并同步维护绑定到消息索引的工具调用记录。"""
         if not (0 <= start <= end <= len(self.message_list)):
             raise IndexError(f"消息范围越界：start={start}, end={end}")
         if start == end:
+            # 全程静默后中止也可能只剩用户输入，整轮重生成仍须清掉隐藏过程。
+            if regenerate and start == len(self.message_list) and start:
+                self._timeline.truncate_after(self.message_list[start - 1].id)
+                self._shift_tool_call_records_after_delete(start, end)
             return DeleteMessagesResult(
                 start=start,
                 end=end,
@@ -1094,7 +1107,7 @@ class Chat:
         )
         invalidate_rolling_summary_from_message_index(self, start)
         deleted_messages = list(self.message_list[start:end])
-        truncate_after = self.message_list[start - 1].id if start > 0 and end == len(self.message_list) else ""
+        truncate_after = self.message_list[start - 1].id if start > 0 and end == len(self.message_list) and not preserve_tools else ""
         deleted_user_count = sum(1 for message in deleted_messages if message.character_name == "User")
         deleted_character_count = len(deleted_messages) - deleted_user_count
         through_turn = None
@@ -1124,8 +1137,18 @@ class Chat:
         removed_count = end - start
         updated_records: list[ToolCallRecordMeta] = []
 
+        remaining = {(row["turn_id"], row["tool_call_id"]) for row in self._timeline.tool_displays()}
         for record in self.meta.tool_call_records:
             message_index = record.message_index
+            if record.turn_id:
+                if (record.turn_id, record.tool_call_id) not in remaining:
+                    continue
+                if start <= message_index < end:
+                    record.message_index = -1
+                elif message_index >= end:
+                    record.message_index -= removed_count
+                updated_records.append(record)
+                continue
             if start <= message_index < end:
                 continue
             if message_index >= end:
@@ -1162,8 +1185,9 @@ class Chat:
                 raw["performance"] = copy.deepcopy(selected[2].get("performance"))
             self._timeline.write_view(identifier, raw)
         data = self._timeline.data
+        results = self._timeline.tool_results()
         for record in self.meta.tool_call_records:
-            self._timeline.sync_tool_display(record.to_dict())
+            self._timeline.sync_tool_display(record.to_dict(), results)
         data.update(id=self.chat_id, title=self.name,
                     mode="scripted-dialogue" if self.type == ChatType.SMALL_THEATER else "single-character")
         extra = python_meta(data)
@@ -1309,6 +1333,18 @@ class Chat:
         """清除指定角色的对话级 Live2D 覆盖，恢复跟随角色默认模型。"""
         from live2d_support.character_forms import set_model_override
         set_model_override(self.meta, character_name, "sakiko" if character_name == "祥子" else "", None, form)
+
+    def display_entries(self) -> list[DisplayEntry]:
+        """按真实存档生成只读展示序列，播放期间的临时视图只显示已开始的前缀。"""
+        source = getattr(self, "_display_source", self)
+        with source._timeline.lock:
+            entries = source._timeline.display_entries(source.get_tool_call_record_dicts())
+            if source is not self:
+                limit = len(self.message_list)
+                for position, entry in enumerate(entries):
+                    if entry.message_index == limit:
+                        return entries[:position]
+            return entries
 
     def get_tool_call_records(self) -> List[ToolCallRecordMeta]:
         """获取当前对话的工具调用展示记录。"""

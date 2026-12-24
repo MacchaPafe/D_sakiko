@@ -8,10 +8,18 @@ import threading
 import uuid
 import weakref
 from collections.abc import MutableSequence
-from typing import TYPE_CHECKING, cast
+from typing import TYPE_CHECKING, cast, NamedTuple
 
 if TYPE_CHECKING:
     from .chat import Message
+
+
+class DisplayEntry(NamedTuple):
+    """只读展示位置。台词沿用可见索引，工具通过响应身份和调用 ID 定位。"""
+    turn_id: str
+    message_id: str
+    message_index: int | None = None
+    tool: dict[str, object] | None = None
 
 
 class UnsupportedArchive(RuntimeError):
@@ -669,10 +677,20 @@ class Timeline:
             self.invalidate_entries()
             self.settle_pending()
 
-    def sync_tool_display(self, raw: dict[str, object]) -> None:
+    def tool_results(self) -> dict[tuple[str, str], dict]:
+        """按轮次与调用身份定位结果，静默调用没有可用的台词索引。"""
+        return {(str(turn["id"]), str(message["callId"])): message for turn in self.turns
+                for message in records(turn["messages"]) if message.get("kind") == "tool-result"}
+
+    def sync_tool_display(self, raw: dict[str, object], results: dict) -> None:
         """将旧调用者的展示更新附着到权威工具记录，必要时标明历史重建。"""
         if raw.get("tool_name") in {"deepseek_web_search", "deepseek_read_url", "deepseek_citations"}:
             # 服务端操作从响应协议派生；伪造本地函数配对会污染后续对话。
+            return
+        if raw.get("turn_id"):
+            result = results.get((raw["turn_id"], raw["tool_call_id"]))
+            if result is not None:
+                result.setdefault("extensions", {})["pythonDisplay"] = copy.deepcopy(raw)
             return
         index = raw.get("message_index", -1)
         entries = self.entries()
@@ -703,45 +721,90 @@ class Timeline:
         if result is not None:
             cast(dict[str, object], result.setdefault("extensions", {}))["pythonDisplay"] = copy.deepcopy(raw)
 
-    def tool_displays(self) -> list[dict[str, object]]:
-        """从工具配对生成普通工具卡片；世界书工具始终保持隐藏。"""
-        output = []
-        entries = self.entries()
-        hidden = {"submit_theater_script", "search_worldbook_lore", "search_character_memory", "query_character_relation"}
+    def display_entries(self, live: list[dict]) -> list[DisplayEntry]:
+        """按响应顺序先列出台词，再按声明顺序列出工具，结果到达顺序不影响位置。"""
         from llm.deepseek_chat import web_displays
+        results = self.tool_results()
+        cards = {}
+        hidden = {"submit_theater_script", "search_worldbook_lore", "search_character_memory", "query_character_relation"}
+        legacy = {}
+        for row in live:
+            if row.get("turn_id"):
+                cards[row["turn_id"], row["tool_call_id"]] = row
+            else:
+                legacy[row["tool_call_id"]] = row
+        output = []
+        index = 0
         for turn in self.turns:
-            indices = [index for index, entry in enumerate(entries) if entry[0] is turn]
+            tid = str(turn["id"])
             for message in records(turn["messages"]):
-                options = object_dict(object_dict(message.get("protocol")).get("providerOptions"))
-                for display in web_displays(str(message["id"]), options):
-                    output.append(dict(display, message_index=indices[0] if indices else -1))
-            calls = {part.get("callId"): part for message in records(turn["messages"])
-                     for part in records(message.get("parts")) if part.get("kind") == "tool-call"}
-            for message in records(turn["messages"]):
-                if message.get("kind") != "tool-result":
-                    continue
-                call = calls.get(message.get("callId"), {})
-                if call.get("toolName") in hidden:
-                    continue
-                raw = copy.deepcopy(object_dict(object_dict(message.get("extensions")).get("pythonDisplay")))
-                outcome = object_dict(message.get("outcome"))
-                value = outcome.get("value", object_dict(outcome.get("problem")).get("message", ""))
-                indices = [index for index, entry in enumerate(entries) if entry[0] is turn]
-                raw.setdefault("message_index", indices[-1] if indices else -1)
-                # 申请工具的协议结果只表示表单已确认，最终创作结果保存在同一条展示记录中。
-                if (call.get("toolName") in {"create_theater_script", "continue_theater_script"}
-                        and raw.get("status") == "completed" and raw.get("raw_result_content")):
-                    output.append(raw)
-                    continue
-                raw.update(tool_call_id=message.get("callId"), tool_name=call.get("toolName", "unknown"),
-                           arguments=copy.deepcopy(call.get("arguments", {})),
-                           raw_result_content=str(value), ok=outcome.get("status") == "succeeded")
-                raw.setdefault("status", "completed")
-                raw.setdefault("result_content", str(value)[:12000])
-                if message.get("origin") == "runner" and outcome.get("status") == "interrupted":
-                    raw["result_content"] = str(value)[:12000]
-                output.append(raw)
-        return output
+                mid = str(message["id"])
+                if message["kind"] == "user":
+                    output.append(DisplayEntry(tid, mid, index))
+                    index += 1
+                elif message["kind"] == "assistant":
+                    parts = records(message["parts"])
+                    for part in parts:
+                        if part["kind"] == "dialogue":
+                            for _ in records(part["lines"]):
+                                output.append(DisplayEntry(tid, mid, index))
+                                index += 1
+                    options = object_dict(object_dict(message.get("protocol")).get("providerOptions"))
+                    for row in web_displays(mid, options):
+                        call_id = row["tool_call_id"]
+                        legacy.pop(call_id, None)
+                        output.append(DisplayEntry(tid, mid, tool=dict(row, turn_id=tid, message_index=-1)))
+                    for part in parts:
+                        if part["kind"] != "tool-call":
+                            continue
+                        call_id = part["callId"]
+                        old = legacy.pop(call_id, None)
+                        if part.get("toolName") in hidden:
+                            continue
+                        card = cards.get((tid, call_id)) or old
+                        result = results.get((tid, call_id))
+                        if result and (not card or object_dict(result.get("outcome")).get("status") == "interrupted"):
+                            card = self._tool_card(tid, part, result)
+                        if card:
+                            output.append(DisplayEntry(tid, mid, tool=card))
+        if not legacy:
+            return output
+        # 无调用节点的旧记录才退回旧索引，不会给同一次调用再画一行。
+        fallback = {}
+        for card in legacy.values():
+            fallback.setdefault(card.get("message_index"), []).append(card)
+        merged = []
+        for entry in output:
+            merged.append(entry)
+            if entry.message_index is not None:
+                merged.extend(DisplayEntry(entry.turn_id, entry.message_id, tool=row)
+                              for row in fallback.get(entry.message_index, []))
+        return merged
+
+    def tool_displays(self) -> list[dict[str, object]]:
+        """从顺序展示视图恢复工具详情缓存。"""
+        return [entry.tool for entry in self.display_entries([]) if entry.tool is not None]
+
+    @staticmethod
+    def _tool_card(turn_id: str, call: dict, result: dict) -> dict:
+        """从配对结果恢复展示字段，优先保留小剧场独立的创作终态。"""
+        from .tool_prelude import business_arguments
+        raw = copy.deepcopy(object_dict(object_dict(result.get("extensions")).get("pythonDisplay")))
+        outcome = object_dict(result.get("outcome"))
+        value = outcome.get("value", object_dict(outcome.get("problem")).get("message", ""))
+        raw.update(turn_id=turn_id, tool_call_id=call["callId"], tool_name=call.get("toolName", "unknown"),
+                   arguments=copy.deepcopy(business_arguments(object_dict(call.get("arguments")))))
+        raw.setdefault("message_index", -1)
+        if (call.get("toolName") in {"create_theater_script", "continue_theater_script"}
+                and raw.get("status") == "completed" and raw.get("raw_result_content")):
+            return raw
+        raw.update(raw_result_content=str(value), ok=outcome.get("status") == "succeeded")
+        if outcome.get("status") == "interrupted":
+            raw.update(status="interrupted", result_content=str(value)[:12000])
+        else:
+            raw.setdefault("status", "completed")
+            raw.setdefault("result_content", str(value)[:12000])
+        return raw
 
 
 class VisibleMessages(MutableSequence["Message"]):
