@@ -129,14 +129,32 @@ def test_normalization_upgrade_keeps_user_groups_and_assets(tmp_path: Path) -> N
     assert not normalize_model3_for_project(str(path))
 
 
-def test_native_dedup_single_play_and_stale_callback(tmp_path: Path) -> None:
+@pytest.mark.parametrize("failure", [None, "mkdir", "write"])
+def test_native_dedup_single_play_and_stale_callback(tmp_path: Path, monkeypatch, failure) -> None:
     """循环动作派生为单次；换表情不重播；取消后的回调不生效。"""
     path = make_model(tmp_path)
     native = Mock()
     loaded_data: list[dict[str, object]] = []
+    root = tmp_path / "project" / "tmp"
+    monkeypatch.setattr("live2d_support.runtime_adapter.MOTION_TEMP_ROOT", root)
+    system = tmp_path / "system"
+    system.mkdir()
+    monkeypatch.setattr("tempfile.tempdir", str(system))
+    if failure == "mkdir":
+        system.rmdir()
+    elif failure == "write":
+        write = Path.write_text
+
+        def limited_write(file, *args, **kwargs):
+            if system in file.parents:
+                raise OSError(28, "No space left on device")
+            return write(file, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", limited_write)
 
     def load_extra(group: str, file: str) -> int:
         """读取临时文件内容，模拟运行时同步加载。"""
+        assert Path(file).parent.parent == (root if failure else system)
         loaded_data.append(json.loads(Path(file).read_text()))
         return len(loaded_data) - 1
 
@@ -151,6 +169,9 @@ def test_native_dedup_single_play_and_stale_callback(tmp_path: Path) -> None:
     assert native.StartMotion.call_count == 1
     assert native.SetExpression.call_count == 2
     assert loaded_data[0]["Meta"]["Loop"] is False
+    assert root.exists() == bool(failure)
+    assert not list(root.glob("dsakiko-motion-*"))
+    assert not list(system.glob("dsakiko-motion-*"))
     assert json.loads((tmp_path / "mtn_nod01_C.motion3.json").read_text())["Meta"]["Loop"] is True
     adapter.reset_performance()
     start_callback()

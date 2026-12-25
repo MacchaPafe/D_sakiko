@@ -8,7 +8,7 @@ import os
 import re
 import tempfile
 import time
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import ExitStack, contextmanager, redirect_stderr, redirect_stdout
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import ModuleType
@@ -46,6 +46,25 @@ from performance_types import PerformanceSelection
 
 
 MotionCallback = Callable[..., object]
+MOTION_TEMP_ROOT = Path(__file__).resolve().parents[2] / "tmp"
+
+
+@contextmanager
+def _temporary_motion_file(name: str, content: str):
+    """仅在系统临时目录创建或写入失败时回退，不重试原生加载。"""
+    with ExitStack() as stack:
+        try:
+            folder = stack.enter_context(tempfile.TemporaryDirectory(prefix="dsakiko-motion-"))
+            path = Path(folder) / name
+            path.write_text(content, encoding="utf-8")
+        except OSError:
+            MOTION_TEMP_ROOT.mkdir(parents=True, exist_ok=True)
+            folder = stack.enter_context(tempfile.TemporaryDirectory(
+                prefix="dsakiko-motion-", dir=str(MOTION_TEMP_ROOT)))
+            path = Path(folder) / name
+            path.write_text(content, encoding="utf-8")
+        yield path
+
 
 logger = get_logger(__name__)
 
@@ -975,6 +994,23 @@ class Live2DModelAdapter:
                 on_finish()
         return True
 
+    def apply_follow_up(self, selection: PerformanceSelection) -> None:
+        """只替换明确且可用的通道，不重启主动作，不注册完成回调。"""
+        state = self.performance_state
+        if self.version != "v3" or state is None:
+            return
+        catalog = load_performance_catalog(self.model_json_path)
+        motion_id, file, expression = state.motion_id, state.motion_file, state.expression
+        if selection.follow_motion:
+            asset = catalog.motion(selection.follow_motion)
+            if asset and asset.file != file and self._start_performance_motion(asset.file, asset.entry, None):
+                motion_id, file = selection.follow_motion, asset.file
+        face = selection.follow_expression
+        if face and face != expression and face in catalog.expressions and self.SetExpression(face):
+            expression = face
+            self.performance_expression_active = True
+        self.performance_state = PerformanceState(motion_id, file, expression, state.emotion)
+
     def _start_performance_motion(
             self, file: str, entry: dict[str, object], on_finish: MotionCallback | None,
             *, on_start: MotionCallback | None = None,
@@ -997,9 +1033,7 @@ class Live2DModelAdapter:
                 for key in ("FadeInTime", "FadeOutTime"):
                     if key in entry:
                         data[key] = entry[key]
-                with tempfile.TemporaryDirectory(prefix="dsakiko-motion-") as folder:
-                    temporary = Path(folder) / path.name
-                    temporary.write_text(cubism_motion_json(data), encoding="utf-8")
+                with _temporary_motion_file(path.name, cubism_motion_json(data)) as temporary:
                     index = int(getattr(self._require_model(), "LoadExtraMotion")(
                         PERFORMANCE_MOTION_GROUP, str(temporary)))
                 if index < 0:

@@ -26,6 +26,7 @@ from OpenGL.GL import (
 from live2d_support.runtime_session import Live2DRuntimeSession
 from live2d_support.runtime_adapter import NullLive2DModel
 from runtime.single_character_performance import SingleCharacterPerformance
+from runtime.lip_sync import mouth_frame_interval
 from log import get_logger
 
 logger = get_logger(__name__)
@@ -197,7 +198,7 @@ class PetRenderer(QOpenGLWidget):
             elif kind == "stop_talking":
                 self.model.StartRandomMotion("idle_motion", 1, position="C")
             elif kind == "switch_l2d_fps":
-                self.performance.mouth_update_interval = {30: 3, 60: 6, 120: 12}.get(int(event.get("fps", 30)), 6)
+                self.performance.mouth_update_interval = mouth_frame_interval(int(event.get("fps", 30)))
                 self.performance.mouth_update_count = 0
                 self.timer.setInterval(
                     max(8, 1000 // max(1, int(event.get("fps", 30))))

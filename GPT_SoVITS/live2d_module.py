@@ -75,6 +75,7 @@ class BackgroundRen(object):
 
 
 from runtime.single_character_performance import SingleCharacterPerformance
+from runtime.lip_sync import mouth_frame_interval
 
 
 class Live2DModule(SingleCharacterPerformance):
@@ -561,7 +562,7 @@ class Live2DModule(SingleCharacterPerformance):
                 elif command_type == "switch_l2d_fps":
                     fps = int(x.get("fps"))
                     self.target_fps = fps
-                    self.mouth_update_interval = {30: 3, 60: 6, 120: 12}.get(fps, 6)
+                    self.mouth_update_interval = mouth_frame_interval(fps)
                     self.mouth_update_count = is_update_mouth_sync = 0
                     logger.info("已切换 Live2D 渲染帧率为 %d fps", self.target_fps)
 

@@ -8,8 +8,8 @@ from pathlib import Path
 from urllib.parse import quote, unquote
 from dataclasses import dataclass
 
-from PyQt5.QtCore import QEvent, QTimer, QUrl, pyqtSignal
-from PyQt5.QtGui import QColor, QFont, QContextMenuEvent, QDesktopServices, QImageReader, QTextCharFormat, QTextCursor
+from PyQt5.QtCore import QEvent, QPoint, QRectF, Qt, QTimer, QUrl, pyqtSignal
+from PyQt5.QtGui import QColor, QFont, QContextMenuEvent, QDesktopServices, QImageReader, QPainter, QTextCharFormat, QTextCursor
 from PyQt5.QtWidgets import QAction, QTextBrowser, QWidget
 
 from chat.attachments import resolve_attachment_path
@@ -134,6 +134,36 @@ class ChatDisplay(QTextBrowser):
             if self.activity.name:
                 self.activity.set_state(self.activity.name, self.activity.tool)
 
+    def paintEvent(self, event):
+        """在可见工具段落下方绘制连续底色，链接和选区仍由 QTextBrowser 绘制。"""
+        painter = QPainter(self.viewport())
+        painter.setRenderHint(QPainter.Antialiasing)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(QColor("#F3F4F6"))
+        layout = self.document().documentLayout()
+        scroll = self.verticalScrollBar().value()
+        height = self.viewport().height()
+        line = self.fontMetrics().height()
+        pad, radius = line * .24, line * .28
+        block = self.cursorForPosition(QPoint(0, 0)).block()
+        while block.isValid():
+            rect = layout.blockBoundingRect(block)
+            if rect.top() - scroll > height + pad:
+                break
+            if self._is_tool_block(block):
+                top = rect.top() - scroll - pad
+                if self._is_tool_block(block.previous()):
+                    top = min(top, -radius)
+                while rect.bottom() - scroll < height + radius and self._is_tool_block(block.next()):
+                    block = block.next()
+                    rect = layout.blockBoundingRect(block)
+                bottom = rect.bottom() - scroll + pad
+                painter.drawRoundedRect(QRectF(4, top, self.viewport().width() - 8, bottom - top),
+                                        radius, radius)
+            block = block.next()
+        painter.end()
+        super().paintEvent(event)
+
     def resizeEvent(self, event):
         """宽度变化后按最新换行布局定位状态行。"""
         super().resizeEvent(event)
@@ -220,6 +250,9 @@ class ChatDisplay(QTextBrowser):
         if after_tool:
             cursor = QTextCursor(self.document().lastBlock())
             fmt = cursor.blockFormat()
+            fmt.setLeftMargin(0)
+            fmt.setRightMargin(0)
+            fmt.setTextIndent(0)
             fmt.setTopMargin(0)
             fmt.setBottomMargin(0)
             cursor.setBlockFormat(fmt)
@@ -340,10 +373,13 @@ class ChatDisplay(QTextBrowser):
         return not first.atEnd() and first.fragment().charFormat().anchorHref().startswith(("toolcall:", "toolgroup:"))
 
     def _space_tool_rows(self, first=None, count=None):
-        """区块外留近半行，连续工具间只留少量间距，沿用流式台词已有的空行。"""
+        """统一工具区留白，按实际前缀宽度对齐标题、状态文字与续行。"""
         block = first if first is not None else self.document().firstBlock()
         line = self.fontMetrics().height()
-        outer, inner = round(line * .44), round(line * .09)
+        outer, inner = round(line * .72), round(line * .09)
+        inset = round(line * .42)
+        metrics = self.fontMetrics()
+        label = inset + max(metrics.horizontalAdvance(prefix) for prefix in (TOOL_PREFIX, "＋ ", "－ "))
         while block.isValid() and (count is None or count > 0):
             if self._is_tool_block(block):
                 prev = block.previous()
@@ -352,7 +388,12 @@ class ChatDisplay(QTextBrowser):
                     top = 0
                 bottom = 0 if self._is_tool_block(block.next()) else outer
                 fmt = block.blockFormat()
-                if (fmt.topMargin(), fmt.bottomMargin()) != (top, bottom):
+                indent = -metrics.horizontalAdvance(block.text()[:2])
+                if (fmt.topMargin(), fmt.bottomMargin(), fmt.leftMargin(), fmt.rightMargin(),
+                        fmt.textIndent()) != (top, bottom, label, inset, indent):
+                    fmt.setLeftMargin(label)
+                    fmt.setRightMargin(inset)
+                    fmt.setTextIndent(indent)
                     fmt.setTopMargin(top)
                     fmt.setBottomMargin(bottom)
                     QTextCursor(block).setBlockFormat(fmt)

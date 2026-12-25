@@ -20,6 +20,7 @@ class _SoundChunk:
 
     sound: pygame.mixer.Sound
     levels: list[float]
+    duration: float
 
 
 class SegmentPCM:
@@ -31,6 +32,7 @@ class SegmentPCM:
         self.current: _SoundChunk | None = None
         self.queued: _SoundChunk | None = None
         self.started_at = 0.0
+        self.played_seconds = 0.0
         self.ended = False
         self.failed = False
 
@@ -51,7 +53,7 @@ class SegmentPCM:
         for offset in range(0, len(samples), width):
             frame = samples[offset:offset + width]
             levels.append(sqrt(sum(value * value for value in frame) / len(frame)) / 32768)
-        return _SoundChunk(pygame.mixer.Sound(file=buffer), levels)
+        return _SoundChunk(pygame.mixer.Sound(file=buffer), levels, len(samples) / sample_rate)
 
     def add(self, sample_rate: int, pcm: bytes) -> None:
         """登记还未交给声卡的音频。"""
@@ -73,6 +75,8 @@ class SegmentPCM:
         if channel is None:
             return
         if self.queued is not None and channel.get_queue() is None:
+            if self.current is not None:
+                self.played_seconds += self.current.duration
             self.current, self.queued = self.queued, None
             self.started_at = time.monotonic()
         if not self.chunks or self.queued is not None:
@@ -82,6 +86,8 @@ class SegmentPCM:
             channel.queue(chunk.sound)
             self.queued = chunk
         else:
+            if self.current is not None:
+                self.played_seconds += self.current.duration
             channel.play(chunk.sound)
             self.current = chunk
             self.started_at = time.monotonic()
@@ -89,6 +95,12 @@ class SegmentPCM:
     def busy(self) -> bool:
         """合成仍在继续或任一音频块尚未播完时占用当前段。"""
         return not self.ended or bool(self.chunks) or bool(self.channel and self.channel.get_busy())
+
+    def position(self) -> float:
+        """按已播放的采样时长计时，排除等待下一个合成块的空档。"""
+        if self.current is None:
+            return self.played_seconds
+        return self.played_seconds + min(self.current.duration, time.monotonic() - self.started_at)
 
     def rms(self) -> float:
         """返回声卡当前播放位置对应的口型振幅。"""

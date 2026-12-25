@@ -3,6 +3,7 @@ from pathlib import Path
 
 import contextlib
 from live2d.utils.lipsync import WavHandler
+from runtime.lip_sync import mouth_frame_interval
 from OpenGL.GL import *
 import glob, os,time
 from random import randint
@@ -998,7 +999,7 @@ class Live2DModule:
         session = Live2DRuntimeSession()
         frame_clock = pygame.time.Clock()
         target_fps = 60
-        mouth_update_interval = 6
+        mouth_update_interval = mouth_frame_interval(target_fps)
         is_update_mouth_sync = 0
         mouth_keep_open_value = 0.0
         mouth_source = None
@@ -1592,7 +1593,7 @@ class Live2DModule:
                         fps = int(x.get("fps"))
                         if fps in (30, 60, 120):
                             target_fps = fps
-                            mouth_update_interval = {30: 3, 60: 6, 120: 12}[fps]
+                            mouth_update_interval = mouth_frame_interval(fps)
                             is_update_mouth_sync = 0
                             logger.info("已切换小剧场 Live2D 渲染帧率为 %d fps", target_fps)
                         else:

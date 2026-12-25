@@ -57,7 +57,8 @@ def test_tool_and_segment_preserve_performance() -> None:
 def test_backup_preserves_performance(tmp_path: Path) -> None:
     """对话备份往返不依赖资源目录，也不丢弃独立选择。"""
     message = Message.from_dict({"character_name": "灯", "text": "你好", "emotion": "like",
-                                 "performance": {"motion": "nod", "expression": "smile"}})
+                                 "performance": {"motion": "nod", "expression": "smile",
+                                                 "follow_up": {"expression": "sad"}}})
     chat = Chat(name="演出备份", message_list=[message])
     with patch("chat.chat._reference_audio_dir", return_value=tmp_path):
         manager = ChatManager([chat])
@@ -127,3 +128,78 @@ def test_token_preview_does_not_replace_inflight_controls() -> None:
         assert subject.estimate_current_context_tokens("灯") == 42
     assert prepare.call_args.kwargs == {"preview_chat_id": "chat"}
     assert subject._turn_runtime_controls == "已发送的 V3 协议"
+
+
+def test_follow_up_roundtrip_and_omitted_channels():
+    """续接可以仅保留一个通道，旧消息不增加空字段。"""
+    value = {"motion": "nod", "expression": "smile", "follow_up": {"expression": "sad"}}
+    msg = Message.from_dict({"character_name": "乐奈", "text": "你好", "performance": value})
+    assert msg.as_dict()["performance"] == value
+    normalized = ToolCallingAgentRuntime._normalize_structured_text_payload([
+        {"text": "你好", "emotion": "like", "performance": value}])
+    subject = DSLocalAndVoiceGen.__new__(DSLocalAndVoiceGen)
+    subject.audio_language_choice = "中英混合"
+    parsed = subject._parse_model_segments_payload(normalized)[0]
+    assert subject._segment_from_message(1, Message.from_dict(parsed), False)["performance"] == value
+    assert performance_payload(dict(value, follow_up={"motion": "auto", "expression": []})) == {
+        "motion": "nod", "expression": "smile"}
+    assert performance_payload(dict(value, follow_up={"motion": "turn"}))["follow_up"] == {"motion": "turn"}
+
+
+def test_follow_prompt_only_for_v3_single_character():
+    from unittest.mock import Mock
+    from chat.output_contract import build_output_contract
+    catalog = Mock(version="v3")
+    catalog.prompt_projection.return_value = {}
+    prompt = build_output_contract(catalog)
+    assert "无论长短" in prompt and "即使整体情绪没有改变" in prompt
+    assert '"follow_up"' in prompt and "8 秒" not in prompt
+    assert "follow_up" not in build_output_contract(catalog, speaker=True)
+    assert "follow_up" not in build_output_contract()
+
+
+def test_follow_time_guardrails():
+    """主动作留白、录音时长、尾部静音和迟到的合成结果各自独立保护。"""
+    from runtime.speech_cue import follow_time
+    assert follow_time(13.81, [(3.34, 3.58), (6.22, 6.68)], 2.55) == 6.68
+    assert follow_time(18.32, [(4.48, 4.74)], 2.75) == 4.74
+    assert follow_time(12, [(5.8, 6), (7, 7.4)], 5.1) == 7.4
+    assert follow_time(12, [(5.8, 6), (7, 7.4)], 2, 6.1) == 7.4
+    assert follow_time(7.99, [(4, 4.5)], 2) is None
+    assert follow_time(7.99, [(4, 4.5)], None) is None
+    assert follow_time(10.68, [(3.76, 4.46), (5.84, 6.36)], None) == 4.46
+    assert follow_time(10.68, [(3.76, 4.46), (5.84, 6.36)], 6.02) is None
+    assert follow_time(10, [(6.9, 7.2), (9.5, 10)], 2) is None
+    assert follow_time(15, [], 2) is None
+
+
+def test_pause_detection_keeps_fixed_window(tmp_path):
+    """低音量区间必须持续 220ms，短停顿不降低阈值重搜。"""
+    import wave
+    from runtime.speech_cue import speech_pauses
+
+    path = tmp_path / "test.wav"
+    with wave.open(str(path), "wb") as f:
+        f.setparams((1, 2, 16000, 0, "NONE", ""))
+        for ms, level in [(4200, 1000), (200, 0), (1000, 1000), (220, 0), (4000, 1000)]:
+            f.writeframes(level.to_bytes(2, "little") * (ms * 16))
+    assert speech_pauses(path) == (9.62, [(5.4, 5.62)])
+
+
+def test_stream_position_ignores_synthesis_stall():
+    """分块合成的等待时间不能计入播放进度。"""
+    from runtime.segment_pcm import SegmentPCM
+
+    pcm = SegmentPCM()
+    pcm.channel = Mock()
+    pcm.channel.get_busy.return_value = False
+    with patch.object(pcm, "_make_sound", return_value=SimpleNamespace(sound=Mock(), duration=1.5)):
+        with patch("runtime.segment_pcm.time.monotonic", return_value=10.):
+            pcm.add(16000, bytes(8))
+            pcm.pump()
+        with patch("runtime.segment_pcm.time.monotonic", return_value=18.):
+            assert pcm.position() == 1.5
+            pcm.add(16000, bytes(8))
+            pcm.pump()
+        with patch("runtime.segment_pcm.time.monotonic", return_value=18.25):
+            assert pcm.position() == 1.75

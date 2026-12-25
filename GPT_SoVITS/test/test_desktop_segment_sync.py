@@ -47,7 +47,7 @@ class SegmentSyncTests(TestCase):
         """模拟音频开始后持续播放，直到测试主动停止。"""
         self.sound = True
 
-    def start_motion(self, group, priority, on_start, on_finish, **kwargs):
+    def start_motion(self, group, priority, on_start, on_finish=None, **kwargs):
         """存储原生动作回调，由测试模拟下一帧启动及结束。"""
         self.motions.append((on_start, on_finish))
         return True
@@ -113,41 +113,178 @@ class SegmentSyncTests(TestCase):
                     self.assertFalse(self.player.segment_motion_complete)
                     self.assertFalse(self.player.segment_text_complete)
 
-    def test_long_audio_repeats_once_without_restarting_audio_or_text(self):
-        """长语音保留原动作加一次追加，最后动作晚于声音结束时仍阻止下一段。"""
-        for version in ("v2", "v3"):
-            with self.subTest(version=version):
-                self.player.stop()
-                self.model.version = version
-                self.motions.clear()
-                self.events.clear()
-                self.subtitles.clear()
-                self.audio.reset_mock()
-                self.sound = False
-                self.player._get_audio_duration_seconds.return_value = 20.0
-                self.player.command(self.segment(1), self.model)
-                self.player.command(self.segment(2), self.model)
-                self.advance(100.0)
-                self.assertTrue(self.player.long_audio_motion_active)
-                self.motions[0][0]()
-                self.motions[0][1]()
-                self.advance(101.0)
-                self.advance(103.9)
-                self.assertEqual(len(self.motions), 1)
-                self.advance(104.0)
-                self.assertEqual(len(self.motions), 2)
-                self.motions[1][0]()
-                self.audio.assert_called_once()
-                self.assertEqual(self.subtitles, ["text1"])
-                self.assertEqual([e["type"] for e in self.events], ["playback_started"])
-                self.sound = False
-                self.advance(107.0)
-                self.assertEqual(self.player.active_segment["segment_id"], 1)
-                self.motions[1][1]()
-                self.advance(108.0)
-                self.assertIsNone(self.player.active_segment)
-                self.advance(108.1)
-                self.assertEqual(self.player.active_segment["segment_id"], 2)
+    def test_v2_long_audio_repeats_once_without_restarting_audio_or_text(self):
+        """余量充足的 V2 追加仍遵循原回执逻辑。"""
+        self.player._get_audio_duration_seconds.return_value = 20.0
+        self.player.command(self.segment(1), self.model)
+        self.player.command(self.segment(2), self.model)
+        self.advance(100.0)
+        self.assertTrue(self.player.long_audio_motion_active)
+        self.motions[0][0]()
+        self.motions[0][1]()
+        self.advance(101.0)
+        self.advance(103.9)
+        self.assertEqual(len(self.motions), 1)
+        self.advance(104.0)
+        self.assertEqual(len(self.motions), 2)
+        self.motions[1][0]()
+        self.audio.assert_called_once()
+        self.assertEqual(self.subtitles, ["text1"])
+        self.assertEqual([e["type"] for e in self.events], ["playback_started"])
+        self.sound = False
+        self.advance(107.0)
+        self.assertEqual(self.player.active_segment["segment_id"], 1)
+        self.motions[1][1]()
+        self.advance(108.0)
+        self.assertIsNone(self.player.active_segment)
+        self.advance(108.1)
+        self.assertEqual(self.player.active_segment["segment_id"], 2)
+
+    def test_v2_skip_repeat_near_end_without_blocking_next_segment(self):
+        self.player._get_audio_duration_seconds.return_value = 9.
+        self.player.command(self.segment(1), self.model)
+        self.player.command(self.segment(2), self.model)
+        self.advance(100.)
+        self.motions[0][0]()
+        self.motions[0][1]()
+        self.advance(105.5)
+        with patch("runtime.single_character_performance.speech_pauses", return_value=(9., [])):
+            self.advance(108.5)
+        self.assertEqual(len(self.motions), 1)
+        self.sound = False
+        self.advance(109.)
+        self.assertEqual(self.events[-1]["type"], "playback_complete")
+        self.advance(109.1)
+        self.assertEqual(self.player.active_segment["segment_id"], 2)
+
+    def test_v2_exclude_trailing_silence_from_repeat_budget(self):
+        self.player._get_audio_duration_seconds.return_value = 8.1
+        self.player.command(self.segment(1), self.model)
+        self.advance(100.)
+        self.motions[0][0]()
+        self.motions[0][1]()
+        self.advance(102.3)
+        with patch("runtime.single_character_performance.speech_pauses",
+                   return_value=(8.1, [(7.52, 8.1)])):
+            self.advance(105.3)
+        self.assertEqual(len(self.motions), 1)
+        self.assertTrue(self.player.segment_motion_complete)
+
+    def test_v3_late_frame_cannot_cross_tail_deadline(self):
+        self.model.version = "v3"
+        self.player.command(self.segment(1, performance={"follow_up": {"motion": "nod"}}), self.model)
+        self.advance(100.)
+        self.motions[0][0]()
+        self.motions[0][1]()
+        with patch("runtime.single_character_performance.speech_pauses",
+                   return_value=(9., [(5., 5.96), (8.5, 9.)])):
+            self.advance(102.)
+            self.assertEqual(self.player.follow_at, 5.96)
+            self.advance(106.06)
+        self.model.apply_follow_up.assert_not_called()
+
+    def test_v3_no_follow_never_repeats(self):
+        """模型未指定续接时，无论长短都不自动重放原动作。"""
+        self.model.version = "v3"
+        self.player._get_audio_duration_seconds.return_value = 20.
+        self.player.command(self.segment(1), self.model)
+        self.advance(100.)
+        self.motions[0][0]()
+        self.motions[0][1]()
+        self.advance(101.)
+        self.advance(106.)
+        self.assertEqual(len(self.motions), 1)
+        self.model.apply_follow_up.assert_not_called()
+
+    def test_follow_once_and_never_block(self):
+        """主动作结束后择时切换，续接没有新的文字、声音或完成回执。"""
+        self.model.version = "v3"
+        selection = {"motion": "mtn_thinking01", "follow_up": {"expression": "exp_sad01"}}
+        self.player.command(self.segment(1, performance=selection), self.model)
+        self.advance(100.)
+        self.motions[0][0]()
+        self.motions[0][1]()
+        with patch("runtime.single_character_performance.speech_pauses",
+                   return_value=(13.81, [(3.34, 3.58), (6.22, 6.68)])):
+            self.advance(102.55)
+        self.advance(103.58)
+        self.model.apply_follow_up.assert_not_called()
+        self.advance(106.69)
+        self.advance(108.)
+        self.model.apply_follow_up.assert_called_once()
+        self.audio.assert_called_once()
+        self.assertEqual(self.subtitles, ["text1"])
+        self.sound = False
+        self.advance(114.)
+        self.assertEqual([e["type"] for e in self.events], ["playback_started", "playback_complete"])
+
+    def test_follow_expression_during_motion_then_motion_at_next_safe_gap(self):
+        self.model.version = "v3"
+        follow = {"motion": "nod", "expression": "sad"}
+        self.player.command(self.segment(1, performance={"follow_up": follow}), self.model)
+        self.advance(100.)
+        self.motions[0][0]()
+        with patch("runtime.single_character_performance.speech_pauses",
+                   return_value=(12., [(3.76, 4.46), (5.84, 6.36), (7.5, 8.)])) as analyze:
+            self.advance(101.)
+            self.advance(104.47)
+            first = self.model.apply_follow_up.call_args.args[0]
+            self.assertEqual((first.follow_motion, first.follow_expression), (None, "sad"))
+            self.assertFalse(self.player.segment_motion_complete)
+            self.motions[0][1]()
+            self.advance(106.02)
+            self.advance(106.37)
+            self.model.apply_follow_up.assert_called_once()
+            self.advance(108.01)
+            self.advance(109.)
+            last = self.model.apply_follow_up.call_args.args[0]
+            self.assertEqual((last.follow_motion, last.follow_expression), ("nod", None))
+            self.assertEqual(self.model.apply_follow_up.call_count, 2)
+            analyze.assert_called_once()
+
+    def test_follow_same_gap_combines_channels(self):
+        self.model.version = "v3"
+        follow = {"motion": "nod", "expression": "sad"}
+        self.player.command(self.segment(1, performance={"follow_up": follow}), self.model)
+        self.advance(100.)
+        self.motions[0][0]()
+        self.motions[0][1]()
+        with patch("runtime.single_character_performance.speech_pauses", return_value=(12., [(5., 5.5)])):
+            self.advance(102.)
+            self.advance(105.51)
+            self.advance(106.)
+        self.model.apply_follow_up.assert_called_once()
+        self.assertEqual(self.model.apply_follow_up.call_args.args[0].as_dict()["follow_up"], follow)
+
+    def test_cancel_discards_follow(self):
+        """停止时取消已找到的切换点。"""
+        self.model.version = "v3"
+        segment = self.segment(1, performance={"follow_up": {"motion": "nod"}})
+        self.player.command(segment, self.model)
+        self.advance(100.)
+        self.motions[0][0]()
+        self.motions[0][1]()
+        with patch("runtime.single_character_performance.speech_pauses", return_value=(12., [(5., 5.5)])):
+            self.advance(102.)
+        self.player.command(dict(segment, type="cancel_turn"), self.model)
+        self.advance(105.5)
+        self.model.apply_follow_up.assert_not_called()
+        self.assertIsNone(self.player.follow_at)
+
+    def test_switch_discards_follow(self):
+        """换装后不能把旧台词的后半段动作应用到新模型。"""
+        self.model.version = "v3"
+        self.player.command(self.segment(1, performance={"follow_up": {"motion": "nod"}}), self.model)
+        self.advance(100.)
+        self.motions[0][0]()
+        self.motions[0][1]()
+        with patch("runtime.single_character_performance.speech_pauses", return_value=(12., [(5., 5.5)])):
+            self.advance(102.)
+        self.assertEqual(self.player.follow_at, 5.5)
+        self.model = Mock(version="v3")
+        self.advance(105.5)
+        self.model.apply_follow_up.assert_not_called()
+        self.assertIsNone(self.player.follow_at)
 
     def test_repeat_limit_and_cancel_ignore_late_callbacks(self):
         """一次追加后不再循环，取消后的旧动作不能重播声音或结束新段。"""

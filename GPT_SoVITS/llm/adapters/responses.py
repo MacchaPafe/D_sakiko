@@ -1,6 +1,7 @@
 """无服务端历史依赖的 Responses 请求与完整响应解析。"""
 from __future__ import annotations
 
+import hashlib
 import json
 from typing import cast
 
@@ -80,6 +81,27 @@ def replay_items(content: object) -> list[dict[str, object]]:
     return items
 
 
+def _shorten_call_ids(items: list[dict[str, object]]) -> None:
+    """仅在 Responses 出站副本中缩短超长 ID，调用与结果共用同一映射。"""
+    # 其他供应商可能把签名拼入 ID。保留存档里的完整值，不能截断后拿回原供应商重放。
+    reserved = {key for item in items if isinstance(key := item.get("call_id"), str) and len(key) <= 64}
+    aliases: dict[str, str] = {}
+    for item in items:
+        key = item.get("call_id")
+        if not isinstance(key, str) or len(key) <= 64:
+            continue
+        if key not in aliases:
+            digest = hashlib.sha256(key.encode("utf-8")).hexdigest()[:48]
+            alias = "call_" + digest
+            suffix = 0
+            while alias in reserved:
+                suffix += 1
+                alias = f"call_{digest}_{suffix}"
+            reserved.add(alias)
+            aliases[key] = alias
+        item["call_id"] = aliases[key]
+
+
 def build_input(request: LLMRequest, config: LLMConfig) -> list[dict[str, object]]:
     """完整转换本地上下文，不使用 response ID 关联服务端历史。"""
     items: list[dict[str, object]] = []
@@ -103,6 +125,7 @@ def build_input(request: LLMRequest, config: LLMConfig) -> list[dict[str, object
             items.append({"role": "developer" if role == "system" else role,
                           "content": content_parts(message.get("content", ""))})
         prefix.append(message)
+    _shorten_call_ids(items)
     namespace = response_route(config.route).namespace
     if namespace:
         for item in items:

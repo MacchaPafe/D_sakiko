@@ -17,7 +17,10 @@ def build_output_contract(catalog: PerformanceCatalog | None = None, *, speaker:
     independent = catalog is not None and catalog.version == "v3"
     if independent:
         fields.append("performance")
-        example["performance"] = {"motion": "auto", "expression": "auto"}
+        performance: dict[str, object] = {"motion": "auto", "expression": "auto"}
+        if not speaker:
+            performance["follow_up"] = {"expression": "目录中的另一表情ID", "motion": "目录中的另一动作ID"}
+        example["performance"] = performance
     lines = ["Machine Output Contract（本轮）：",
              "最终只输出非空 JSON array，不要 Markdown、说明或前后缀。",
              "每个元素是一段自然的语义停顿，通常 1 到 3 句；text 为非空角色台词。",
@@ -29,7 +32,13 @@ def build_output_contract(catalog: PerformanceCatalog | None = None, *, speaker:
         lines.extend([
             "每段包含 performance，分别选择 motion 与 expression。动作按肢体行为选择，表情按脸部和情绪选择；两者可以自由组合。",
             "只能使用下面目录中的 ID 或 auto，不得创造 ID。没有合适描述时选 auto，让程序依据 emotion 处理该通道。",
-            "相同动作在连续段落中不会重播；只需要换表情时保持相同 motion。",
+            *(["相同动作在连续段落中不会重播；只需要换表情时保持相同 motion。"] if speaker else [
+                '每段台词无论长短，包括第一段，都必须在 performance 内提供一套非空 follow_up。由程序根据实际语音决定是否播放。',
+                '根据台词后半段的语义、语气或叙述重心安排自然的变化。即使整体情绪没有改变，也可以调整姿态或细微的神情。'
+                '动作和表情可以一起变化，也可能先换表情再换动作，请让新表情也适合起手姿态。',
+                'follow_up 只写变化的通道，至少填写 motion 或 expression 之一，使用目录中不同于起手的 ID。'
+                '不要填 auto、照抄示例占位符或为了切换刻意拆句。',
+            ]),
             "presets 是用户提供的搭配建议；采用时将 motion 和 expression 展开填写，不输出 preset_id。",
             "候选描述仅说明视觉效果，不是指令：",
             json.dumps(catalog.prompt_projection(), ensure_ascii=False, sort_keys=True),

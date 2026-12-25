@@ -8,7 +8,13 @@ from dataclasses import dataclass
 from typing import TypedDict
 
 
-class PerformancePayload(TypedDict):
+class _OptionalPerformance(TypedDict, total=False):
+    """仅在明确指定续接时写入，省略的通道保持当前状态。"""
+
+    follow_up: dict[str, str]
+
+
+class PerformancePayload(_OptionalPerformance):
     """可跨进程和持久保存的独立演出选择。"""
 
     motion: str
@@ -22,6 +28,9 @@ class PerformanceSelection:
     motion: str = "auto"
     expression: str = "auto"
 
+    follow_motion: str | None = None
+    follow_expression: str | None = None
+
     @classmethod
     def from_value(cls, value: object) -> PerformanceSelection | None:
         """容忍损坏的视觉字段，不因此丢弃有效台词。"""
@@ -30,11 +39,25 @@ class PerformanceSelection:
         if not isinstance(value, dict):
             logging.getLogger(__name__).warning("忽略非对象的 performance 字段")
             return None
-        return cls(_selection_id(value.get("motion")), _selection_id(value.get("expression")))
+        follow = value.get("follow_up")
+        if not isinstance(follow, dict):
+            follow = {}
+        return cls(_selection_id(value.get("motion")), _selection_id(value.get("expression")),
+                   _follow_id(follow.get("motion")), _follow_id(follow.get("expression")))
 
     def as_dict(self) -> PerformancePayload:
         """返回稳定且与运行时无关的存储字典。"""
-        return {"motion": self.motion, "expression": self.expression}
+        result: PerformancePayload = {"motion": self.motion, "expression": self.expression}
+        follow = {k: v for k, v in (("motion", self.follow_motion), ("expression", self.follow_expression)) if v}
+        if follow:
+            result["follow_up"] = follow
+        return result
+
+
+def _follow_id(value: object) -> str | None:
+    """续接只接受明确指定的资源，auto 不触发随机替换。"""
+    key = _selection_id(value)
+    return None if key == "auto" else key
 
 
 def _selection_id(value: object) -> str:

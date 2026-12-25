@@ -3,6 +3,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import Mock, patch
 from runtime.single_character_performance import SingleCharacterPerformance
+from runtime.lip_sync import mouth_frame_interval
 
 
 class PerformanceTests(unittest.TestCase):
@@ -16,8 +17,10 @@ class PerformanceTests(unittest.TestCase):
         self.player.on_subtitle = self.subtitles.append
 
     def test_mouth_holds_for_configured_frame_interval_and_clears_after_audio(self):
-        """30/60/120 FPS 分别保持 3/6/12 帧，无声后下一段立即取样。"""
-        for interval in (3, 6, 12):
+        """30/60/120 FPS 分别保持 2/4/8 帧，无声后下一段立即取样。"""
+        for fps in (30, 60, 120):
+            interval = mouth_frame_interval(fps)
+            self.assertEqual(interval * 15, fps)
             with self.subTest(interval=interval):
                 player = SingleCharacterPerformance()
                 player._performance_model = self.model
@@ -37,6 +40,25 @@ class PerformanceTests(unittest.TestCase):
                 player.audio_busy.return_value = True
                 player.update_playback(self.model)
                 self.assertAlmostEqual(self.model.set_parameter_value.call_args.args[1], 0.56)
+
+    def test_streaming_mouth_samples_fifteen_times_and_resets_on_gap(self):
+        for fps in (30, 60, 120):
+            with self.subTest(fps=fps):
+                player = SingleCharacterPerformance()
+                player._performance_model = self.model
+                player.mouth_update_interval = mouth_frame_interval(fps)
+                pcm = Mock()
+                pcm.rms.return_value = 0.5
+                player._active_pcm = Mock(return_value=pcm)
+                for _ in range(fps):
+                    player.update_playback(self.model)
+                self.assertEqual(pcm.rms.call_count, 15)
+                pcm.channel.get_busy.return_value = False
+                player.update_playback(self.model)
+                self.assertEqual(self.model.set_parameter_value.call_args.args[1], 0.0)
+                pcm.channel.get_busy.return_value = True
+                player.update_playback(self.model)
+                self.assertEqual(pcm.rms.call_count, 16)
 
     def segment(self, number, turn="t", audio="NO_AUDIO"):
         return dict(

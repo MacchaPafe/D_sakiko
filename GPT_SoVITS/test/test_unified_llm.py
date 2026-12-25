@@ -162,6 +162,36 @@ def test_reasoning_and_tool_replay_requires_matching_origin_and_prefix() -> None
     assert all(item.get("type") != "reasoning" for item in changed)
 
 
+@pytest.mark.parametrize("route", ["standard", "chatgpt-subscription"])
+def test_responses_long_call_ids_are_local_and_paired(route: str) -> None:
+    """跨供应商历史和原生重放都缩短超长编号，不改变原始签名、短编号或结果顺序。"""
+    import hashlib
+    from copy import deepcopy
+    from llm.adapters.responses import prepare_body
+
+    connection = replace(config(), route=route)
+    request = LLMRequest([{"role": "user", "content": "查询"}])
+    long_id = ("call_" + "a" * 28 + "__thought__").ljust(1152, "x")
+    reserved = "call_" + hashlib.sha256(long_id.encode()).hexdigest()[:48]
+    keys = [long_id, long_id[:-1] + "y", reserved, "a" * 64, "b" * 65]
+    result = parse_response({"status": "completed", "output": [
+        {"type": "function_call", "call_id": key, "name": "lookup", "arguments": "{}"}
+        for key in keys]}, request, connection)
+    history = request.messages + [{"role": "assistant", "content": "", "tool_calls": result.tool_calls,
+                                    "_replay": result.protocol}] + [
+        {"role": "tool", "tool_call_id": key, "content": "结果"} for key in reversed(keys)]
+    snapshot = deepcopy(history)
+    for cfg in (connection, replace(connection, model="another-model")):
+        body, _ = prepare_body(LLMRequest(history), cfg)
+        calls = [x["call_id"] for x in body["input"] if x.get("type") == "function_call"]
+        outputs = [x["call_id"] for x in body["input"] if x.get("type") == "function_call_output"]
+        assert len(set(calls)) == len(keys) and all(len(key) <= 64 for key in calls)
+        assert calls[2:4] == keys[2:4]
+        assert calls == outputs[::-1]
+        assert build_input(LLMRequest(history), cfg)[1]["call_id"] == calls[0]
+        assert history == snapshot
+
+
 @pytest.mark.parametrize("status", ["incomplete", "failed", "in_progress"])
 def test_incomplete_response_is_not_a_success(status: str) -> None:
     """部分文本不代表请求成功，不允许作为完整历史提交。"""

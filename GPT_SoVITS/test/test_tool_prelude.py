@@ -437,10 +437,10 @@ def test_activity_scroll_and_execution_state():
 
 
 def test_band_logo_activity():
-    """覆盖十二支乐队、配角、同名自定义角色和无图标状态下的计时器。"""
+    """覆盖十二支乐队、配角、同名自定义角色的徽章匹配与呼吸/扫光动效。"""
     from PyQt5.QtWidgets import QApplication
     from live2d_download.hosted.catalog import BANDS
-    from ui_qt.components.chat_activity import BAND_BY_MEMBER, logo_pose
+    from ui_qt.components.chat_activity import BAND_BY_MEMBER, activity_motion
     from ui_qt.components.chat_display import ChatDisplay
     from ui_qt.theme import derive_theme_palette
 
@@ -453,17 +453,22 @@ def test_band_logo_activity():
         for member in members:
             display.begin_activity("t", "角色", member)
             assert indicator.logo.isNull() == (band == "others")
-            assert indicator.timer.isActive() == (band != "others")
+            assert indicator.timer.isActive()
     display.begin_activity("t", "祥子", "custom")
     display.tool_executing(dict(turn_id="t", tool_call_id="a", tool_name="get_weather"))
     assert indicator.accessibleName() == "祥子正在使用工具：查询天气"
-    assert indicator.logo.isNull() and not indicator.timer.isActive()
+    assert indicator.logo.isNull() and indicator.timer.isActive()
     display.begin_activity("t", "祥子", "sakiko")
     assert BAND_BY_MEMBER["sakiko"] == "avemujica" and indicator.timer.isActive()
-    for working in (False, True):
-        height, angle = logo_pose(.1, working)
-        h2, a2 = logo_pose(.2, working)
-        assert height < h2 < 2 * height and 0 < 2 * angle < a2
+    idle_early = activity_motion(0.2, False)
+    idle_mid = activity_motion(1.2, False)
+    assert idle_early["ring_angle"] is None and idle_mid["scale"] > idle_early["scale"]
+    assert idle_early["shimmer"] is not None
+    work_early = activity_motion(0.1, True)
+    work_next = activity_motion(0.2, True)
+    assert work_early["ring_angle"] is not None and work_next["ring_angle"] > work_early["ring_angle"]
+    display.end_activity()
+    assert not indicator.timer.isActive()
     display.close()
     display.deleteLater()
 
@@ -554,4 +559,45 @@ def test_tool_spacing_live_and_history():
         assert first.blockFormat().bottomMargin() == 0
         assert second.blockFormat().bottomMargin() == first.blockFormat().topMargin()
         assert second.next().blockFormat().topMargin() == second.next().blockFormat().bottomMargin() == 0
+        assert first.blockFormat().leftMargin() == second.blockFormat().leftMargin() > 0
+        assert second.next().blockFormat().leftMargin() == second.next().blockFormat().textIndent() == 0
+    display.deleteLater()
+
+
+def test_tool_panel_preserves_theme_and_links():
+    """折叠标题和明细使用各自的主题色，更新工具状态时灰底保持连续。"""
+    from PyQt5.QtCore import QUrl
+    from PyQt5.QtGui import QColor
+    from PyQt5.QtWidgets import QApplication
+    from ui_qt.components.chat_display import ChatDisplay
+    from ui_qt.theme import derive_theme_palette
+
+    app = QApplication.instance() or QApplication([])
+    palette = derive_theme_palette("#cb4669")
+    display = ChatDisplay(palette)
+    display.resize(450, 360)
+    display.show()
+    rows = [dict(tool_call_id=k, tool_name="read_url", status="completed", ok=True) for k in ("a", "b")]
+    for row in rows:
+        display.append_tool_status_line(row["tool_call_id"], "读取网页完成")
+    display.append_tool_status_line("out", "导出文档中")
+    display._groups["a"] = rows
+    assert display._replace_group("a", rows, initial=True)
+    assert display.replace_tool_status("out", "导出文档完成")
+    for expanded in (False, True, False):
+        app.processEvents()
+        first = display.document().firstBlock()
+        last = display.document().lastBlock()
+        assert display.document().blockCount() == (4 if expanded else 2)
+        for block, color in ((first, palette.text_accent), (last, palette.text_secondary)):
+            fmt = block.begin().fragment().charFormat()
+            assert fmt.foreground().color() == QColor(color)
+        image = display.viewport().grab().toImage()
+        layout = display.document().documentLayout()
+        x = int(display.viewport().width() * .9 * image.devicePixelRatio())
+        for block in (first, last):
+            y = int(layout.blockBoundingRect(block).center().y() * image.devicePixelRatio())
+            assert image.pixelColor(x, y) == QColor("#F3F4F6")
+        display.anchorClicked.emit(QUrl("toolgroup:a"))
+    display.close()
     display.deleteLater()
