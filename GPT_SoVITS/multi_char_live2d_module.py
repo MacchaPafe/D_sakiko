@@ -1751,9 +1751,12 @@ class Live2DModule:
                     frozen = performance.preview and performance.paused
                     frozen = frozen or (expression_preview.static and expression_preview.model is model)
                     if frozen:
-                        model._last_update_time = time.monotonic()
+                        model._last_update_time = time.perf_counter()
                     else:
                         model.Update()
+                    # 先闭合无声角色的嘴，后续仅由说话者的音量覆盖。编辑器预览保留原参数。
+                    if getattr(model, "version", None) == "v3" and model is not expression_preview.model:
+                        model.set_parameter_value("mouth_open_y", 0.0)
             expression_preview.after_update()
             if self.force_eyes_open and self.last_motion_model is not None:
                 self._force_model_eyes_open(self.last_motion_model)

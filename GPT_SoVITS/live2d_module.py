@@ -674,6 +674,8 @@ class Live2DModule(SingleCharacterPerformance):
             if self.structured_mode:
                 self.update_playback(model)
             else:
+                if getattr(model, "version", None) == "v3" and not self.audio_busy():
+                    mouth_keep_open_value = 0.0
                 model.set_parameter_value("mouth_open_y", mouth_keep_open_value)
             is_update_mouth_sync += 1
 

@@ -466,8 +466,8 @@ class SingleCharacterPerformance:
         else:
             self.mouth_update_count = 0
             self.mouth_keep_open_value = 0.0
-        if not self.independent_performance or self.audio_busy():
-            model.set_parameter_value("mouth_open_y", mouth)
+        # V3 每帧都会重新应用动作尾值和表情，无声时也要在绘制前覆盖开合度。
+        model.set_parameter_value("mouth_open_y", mouth)
 
     def _reset_visual_performance(self) -> None:
         """清除旧模型选择和表情保护，使取消及外部切换即时生效。"""

@@ -66,14 +66,30 @@ class UnifiedApiTest(unittest.TestCase):
         adapter = self.adapter(native)
         adapter.SetAutoBlinkEnable(True)
         adapter._last_update_time = 10.0
-        with patch("live2d_support.runtime_adapter.time.monotonic", return_value=10.02):
+        with patch("live2d_support.runtime_adapter.time.perf_counter", return_value=10.02):
             adapter.Update()
         self.assertAlmostEqual(native.Update.call_args.args[0], 0.02)
         self.assertEqual(native.UpdateBlink.call_count, 1)
         native.IsMotionFinished.return_value = False
-        with patch("live2d_support.runtime_adapter.time.monotonic", return_value=10.04):
+        with patch("live2d_support.runtime_adapter.time.perf_counter", return_value=10.04):
             adapter.Update()
         self.assertEqual(native.UpdateBlink.call_count, 1)
+
+    def test_120fps_physics_uses_sub_tick_intervals(self) -> None:
+        """系统毫秒时钟尚未跳变时，连续两帧仍各自推进物理。"""
+        native = self.model()
+        adapter = self.adapter(native)
+        adapter._last_update_time = 10.0
+        with patch("live2d_support.runtime_adapter.time.monotonic", return_value=10.0), patch(
+            "live2d_support.runtime_adapter.time.perf_counter",
+            side_effect=[10.0 + 1 / 120, 10.0 + 2 / 120, 11.0],
+        ):
+            for _ in range(3):
+                adapter.Update()
+        deltas = [call.args[0] for call in native.Update.call_args_list]
+        self.assertAlmostEqual(deltas[0], 1 / 120)
+        self.assertAlmostEqual(deltas[1], 1 / 120)
+        self.assertAlmostEqual(deltas[2], 0.1)
 
     def test_breath_only_and_disable(self) -> None:
         """V3 自动呼吸只动呼吸参数，关闭时停止全部自动呼吸。"""

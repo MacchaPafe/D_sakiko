@@ -533,8 +533,8 @@ class ConversationTests(unittest.TestCase):
                     callbacks["on_start"]()
                     subtitle.assert_called_with("选中的无声消息\ntranslation")
                     self.assertTrue(self.runtime.is_replaying)
-                    # V3 无声演出保留表情自身的嘴形，不驱动语音口型。
-                    model.set_parameter_value.assert_not_called()
+                    # 无声演出覆盖嘴巴开合度，避免动作尾帧持续张嘴。
+                    model.set_parameter_value.assert_called_with("mouth_open_y", 0.0)
                     clock.return_value = 6.0
                     player.update_playback(model)
                     self.assertTrue(self.runtime.is_replaying)

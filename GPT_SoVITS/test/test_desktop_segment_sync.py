@@ -183,6 +183,31 @@ class SegmentSyncTests(TestCase):
             self.advance(106.06)
         self.model.apply_follow_up.assert_not_called()
 
+    def test_v3_silence_overrides_motion_tail_each_frame_and_next_voice_resumes(self):
+        self.model.version = "v3"
+        self.player.wavHandler.Update.return_value = True
+        self.player.wavHandler.GetRms = Mock(return_value=0.5)
+        self.player.command(self.segment(1), self.model)
+        self.advance(100.)
+        self.motions[0][0]()
+        self.advance(100.1)
+        self.model.set_parameter_value.assert_called_with("mouth_open_y", 0.7)
+        self.sound = False
+        for frame in (101., 101.1, 101.2):
+            self.model.set_parameter_value.reset_mock()
+            self.advance(frame)
+            self.model.set_parameter_value.assert_called_once_with("mouth_open_y", 0.0)
+        self.motions[0][1]()
+        self.advance(102.)
+        self.model.set_parameter_value.reset_mock()
+        self.advance(102.1)
+        self.model.set_parameter_value.assert_called_with("mouth_open_y", 0.0)
+        self.player.command(self.segment(2), self.model)
+        self.advance(103.)
+        self.motions[1][0]()
+        self.advance(103.1)
+        self.model.set_parameter_value.assert_called_with("mouth_open_y", 0.7)
+
     def test_v3_no_follow_never_repeats(self):
         """模型未指定续接时，无论长短都不自动重放原动作。"""
         self.model.version = "v3"

@@ -395,7 +395,9 @@ class Live2DModelAdapter:
     parameter_ids: frozenset[str]
     preview_motion_indices_by_path: dict[str, int]
     auto_blink_enabled: bool = False
-    _last_update_time: float = field(default_factory=time.monotonic)
+    # Windows Python 3.9 的 monotonic 分辨率约 15.6 ms，120 FPS 会产生零帧间隔，
+    # 导致 Cubism 跳过该帧物理求值，暴露尚未叠加物理的躯干姿态。
+    _last_update_time: float = field(default_factory=time.perf_counter)
     performance_state: PerformanceState | None = None
     performance_context: object = None
     performance_expression_active: bool = False
@@ -521,7 +523,7 @@ class Live2DModelAdapter:
     def update(self) -> None:
         """更新模型状态。"""
         model = self._require_model()
-        now = time.monotonic()
+        now = time.perf_counter()
         delta_seconds = min(max(now - self._last_update_time, 0.0), 0.1)
         self._last_update_time = now
         if self.version == "v3":
