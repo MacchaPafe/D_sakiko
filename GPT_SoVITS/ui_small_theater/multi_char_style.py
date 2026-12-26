@@ -19,10 +19,15 @@ def _scale_padding(style, font_pixels):
             .replace("@PAD_X@", str(round(font_pixels * 0.6))))
 
 
-def mode_bar_stylesheet(font_pixels, *, text_color=None):
+def mode_bar_stylesheet(font_pixels, *, text_color=None, palette=None):
     """共用场景和字幕分段样式，字幕可覆盖各状态的文字色。"""
     stylesheet = Path(__file__).parent / "styles" / "multi_char_mode_bar.qss"
     style = stylesheet.read_text(encoding="utf-8").replace("@FONT_PX@", str(font_pixels))
+    if palette is not None:
+        text_color = palette.text_accent
+    style = style.replace("@TRACK@", palette.surface_selected if palette else "#E4ECF7")
+    style = style.replace("@TRACK_BORDER@", palette.border_subtle if palette else "#D6E1F0")
+    style = style.replace("@SLIDER_BORDER@", palette.border_subtle if palette else "#D0DDF0")
     style = style.replace("@TEXT@", text_color or "#566B8A")
     style = style.replace("@HOVER_TEXT@", text_color or "#2C3A52")
     style = style.replace("@CHECKED_TEXT@", text_color or "#254EDB")

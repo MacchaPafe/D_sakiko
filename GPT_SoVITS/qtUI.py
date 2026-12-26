@@ -681,6 +681,18 @@ class SettingWindow(ScrollableDialog):
         setting_layout.addWidget(self.switch_live2d_text_btn,4,0,1,2)
         setting_layout.addWidget(self.change_l2d_background_btn,5,0,1,2)
         setting_layout.addWidget(self.change_l2d_fps_btn,6,0,1,2)
+        from ui_small_theater.multi_char_mode_bar import SubtitleModeBar
+        from ui_small_theater.multi_char_style import editor_font
+        font = editor_font(parent_window)
+        palette = derive_theme_palette(color)
+        self.subtitle_modes = SubtitleModeBar(d_sakiko_config.live2d_subtitle_mode.value, font, palette=palette)
+        self.subtitle_modes.setToolTip("选择仅翻译时，没有译文的台词仍显示原文。")
+        self.subtitle_modes.group.buttonClicked.connect(self.change_subtitle_mode)
+        subtitle_layout = ResponsiveButtonLayout()
+        subtitle_layout.setSpacing(max(8, round(font.pixelSize() * 0.6)))
+        subtitle_layout.addWidget(QLabel("Live2D 字幕内容"))
+        subtitle_layout.addWidget(self.subtitle_modes)
+        setting_layout.addLayout(subtitle_layout,7,0,1,2)
         setting_group=QGroupBox("常用设置")
         setting_group.setLayout(setting_layout)
         setting_layout_2=QGridLayout()
@@ -700,7 +712,16 @@ class SettingWindow(ScrollableDialog):
         layout.addWidget(sakiko_group)
         layout.addStretch()
         self.current_color=color
-        self.setStyleSheet(build_dialog_theme_stylesheet(derive_theme_palette(color)))
+        self.setStyleSheet(build_dialog_theme_stylesheet(palette))
+
+    def change_subtitle_mode(self, button: QToolButton) -> None:
+        """仅切换 Live2D 字幕内容，不修改文字显隐或聊天记录。"""
+        mode = button.property("subtitleMode")
+        if not mode or mode == d_sakiko_config.live2d_subtitle_mode.value:
+            return
+        d_sakiko_config.set(d_sakiko_config.live2d_subtitle_mode, mode)
+        if self.parent_window.change_char_queue is not None:
+            self.parent_window.change_char_queue.put({"type": "set_subtitle_mode", "mode": mode})
 
     def change_lan(self):
         self.parent_window.run_input_command_text('l', 'setting_button')
@@ -721,6 +742,7 @@ class SettingWindow(ScrollableDialog):
         palette = derive_theme_palette(color)
         self.current_color = palette.accent
         self.setStyleSheet(build_dialog_theme_stylesheet(palette))
+        self.subtitle_modes.apply_theme(palette)
     def open_change_ref_audio_window(self):
         from ui_qt.components.change_ref_audio import ChangeReferenceAudioWindow
         change_ref_audio_window=ChangeReferenceAudioWindow(self.parent_window.current_character,self.audio_gen_module,QDesktopWidget().screenGeometry())
@@ -5327,12 +5349,11 @@ class ChatGUI(QWidget):
             return
 
     @staticmethod
-    def _format_live2d_display_text(text: str, translation: str = "") -> str:
+    def _format_live2d_display_text(text: str, translation: str = "") -> tuple[str, str]:
+        """旧队列也分开发送原文和译文，保留多行台词的边界。"""
         text_content = re.sub(r"（.*?）", '', text or '').strip()
         translation_content = (translation or '').strip()
-        if translation_content:
-            return f"{text_content}\n{translation_content}" if text_content else translation_content
-        return text_content
+        return text_content, translation_content
 
     def is_response_active(self) -> bool:
         """

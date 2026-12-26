@@ -251,7 +251,7 @@ class Live2DModule(SingleCharacterPerformance):
 
         overlay=TextOverlay((win_w_and_h, win_w_and_h),[self.current_character.character_name])
         self.on_event = playback_events.put if playback_events is not None else lambda event: None
-        self.on_subtitle = lambda text: overlay.set_text(self.current_character.character_name, text)
+        overlay.set_subtitle_mode(d_sakiko_config.live2d_subtitle_mode.value)
         glEnable(GL_TEXTURE_2D)
 
         texture = BackgroundRen.render(pygame.image.load(self.BACK_IMAGE[self.back_img_index]).convert_alpha())
@@ -299,6 +299,17 @@ class Live2DModule(SingleCharacterPerformance):
             else Live2DLayout(scale=1.0, offset_x=0.0, offset_y=0.0)
         )
         layout_editing = False
+        last_subtitle = ("...", None)
+
+        def show_subtitle(text, translation=None):
+            """保留原文和译文，布局编辑中的提示不随台词更新而消失。"""
+            nonlocal last_subtitle
+            last_subtitle = (text, translation)
+            if not layout_editing:
+                overlay.set_text(self.current_character.character_name, text, translation)
+
+        self.on_dialogue = show_subtitle
+        self.on_subtitle = show_subtitle
         layout_dirty = False
         layout_dragging = False
         layout_last_mouse_pos: tuple[int, int] | None = None
@@ -317,7 +328,7 @@ class Live2DModule(SingleCharacterPerformance):
 
         def restore_normal_overlay() -> None:
             """退出布局编辑后恢复普通对话文本。"""
-            overlay.set_text(self.current_character.character_name, self.new_text or "...")
+            overlay.set_text(self.current_character.character_name, *last_subtitle)
 
         def enter_layout_edit_mode() -> None:
             """进入 Live2D 布局编辑模式。"""
@@ -484,9 +495,10 @@ class Live2DModule(SingleCharacterPerformance):
                 except Exception:
                     break
             if latest_text is not None and not self.structured_mode:
-                self.new_text = latest_text
-                if not layout_editing:
-                    overlay.set_text(self.current_character.character_name, self.new_text)
+                if isinstance(latest_text, tuple):
+                    show_subtitle(*latest_text)
+                else:
+                    show_subtitle(latest_text, "")
 
             if not change_char_queue.empty():
                 x=change_char_queue.get()
@@ -558,7 +570,9 @@ class Live2DModule(SingleCharacterPerformance):
                     else:
                         current_layout_model_path = None
                         current_layout = Live2DLayout(scale=1.0, offset_x=0.0, offset_y=0.0)
-                    overlay.set_text(self.current_character.character_name, '...')
+                    show_subtitle("...")
+                elif command_type == "set_subtitle_mode":
+                    overlay.set_subtitle_mode(x.get("mode"))
                 elif command_type == "switch_l2d_fps":
                     fps = int(x.get("fps"))
                     self.target_fps = fps
@@ -654,7 +668,8 @@ class Live2DModule(SingleCharacterPerformance):
                     self.motion_is_over = True
                     self._reset_long_audio_motion_loop()
                 self.think_motion_is_over=True  #放在这里就对了。。
-                overlay.set_text(self.current_character.character_name,self.new_text)  #有感情标签传入，说明角色肯定要说话，此时更新文本
+                if not layout_editing:
+                    restore_normal_overlay()
 
 
             # 清除缓冲区

@@ -1,6 +1,6 @@
 """小剧场分段选择器共用的滑动选中背景。"""
 from PyQt5.QtCore import QEasingCurve, QPropertyAnimation, Qt
-from PyQt5.QtWidgets import QFrame, QHBoxLayout, QSizePolicy
+from PyQt5.QtWidgets import QButtonGroup, QFrame, QHBoxLayout, QSizePolicy, QToolButton
 
 
 class SceneModeBar(QFrame):
@@ -50,3 +50,33 @@ class SceneModeBar(QFrame):
         super().resizeEvent(event)
         self.layout().activate()
         self.update_selection(False)
+
+
+class SubtitleModeBar(SceneModeBar):
+    """主聊天和小剧场共用字幕滑块，各自保存显示偏好。"""
+
+    def __init__(self, selected, font, text_color="#7799CC", *, palette=None):
+        super().__init__(QButtonGroup())
+        self.group.setParent(self)
+        self.setFont(font)
+        self.setObjectName("multiCharSubtitleModes")
+        self.buttons = {}
+        for label, mode in (("仅原文", "original"), ("仅翻译", "translation"), ("原文与翻译", "both")):
+            button = QToolButton()
+            button.setObjectName("multiCharSubtitleMode")
+            button.setText(label)
+            button.setCheckable(True)
+            button.setCursor(Qt.PointingHandCursor)
+            button.setProperty("subtitleMode", mode)
+            self.group.addButton(button)
+            self.buttons[mode] = button
+            self.layout().addWidget(button)
+        self.buttons.get(selected, self.buttons["both"]).setChecked(True)
+        self.apply_theme(palette, text_color)
+
+    def apply_theme(self, palette, text_color=None):
+        from .multi_char_style import mode_bar_stylesheet
+
+        style = mode_bar_stylesheet(self.font().pixelSize(), text_color=text_color, palette=palette)
+        self.setStyleSheet(style)
+        self.highlight.setStyleSheet(style)

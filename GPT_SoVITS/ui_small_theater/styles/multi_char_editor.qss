@@ -96,6 +96,29 @@ QToolButton#multiCharNavigation:disabled {
     color: #AFBDCF;
 }
 
+QFrame#multiCharPager {
+    background-color: transparent;
+    border: none;
+}
+
+QLineEdit#multiCharPage {
+    color: #40597D;
+    background-color: #F5F8FE;
+    border: 1px solid #D6E1F0;
+    border-radius: 5px;
+    font-size: @SMALL_PX@px;
+    padding: @PAD_Y@px 3px;
+}
+
+QLineEdit#multiCharPage:hover:enabled, QLineEdit#multiCharPage:focus {
+    border-color: #7799CC;
+    background-color: #FFFFFF;
+}
+
+QLineEdit#multiCharPage:disabled {
+    color: #AFBDCF;
+}
+
 QLabel#multiCharMessageCount {
     color: #7C8CA6;
     font-size: @SMALL_PX@px;

@@ -267,6 +267,10 @@ class DSakikoConfig(QConfig):
     theater_image_provider = ConfigItem("ui_state", "theater_image_provider", "")
     theater_image_consent = ConfigItem("ui_state", "theater_image_consent", "")
     theater_auto_voice = ConfigItem("ui_state", "theater_auto_voice", False, validator=BoolValidator())
+    live2d_subtitle_mode = OptionsConfigItem(
+        "ui_state", "live2d_subtitle_mode", "both",
+        validator=OptionsValidator(["original", "translation", "both"]),
+    )
     multi_char_subtitle_mode = OptionsConfigItem(
         "ui_state", "multi_char_subtitle_mode", "both",
         validator=OptionsValidator(["original", "translation", "both"]),

@@ -39,7 +39,6 @@ class SingleCharacterPerformance:
         self.if_sakiko = False
         self.if_mask = True
         self.is_display_text = True
-        self.new_text = ""
 
         # 解决睁眼太快的突兀问题，强制睁眼过渡
         self.force_eyes_open = False
@@ -76,6 +75,9 @@ class SingleCharacterPerformance:
         self.structured_mode = False
         self.on_event = lambda event: None
         self.on_subtitle = lambda text: None
+        self.on_dialogue = lambda text, translation: self.on_subtitle(
+            text + ("\n" + translation if translation else "")
+        )
         self.last_idle = time.time()
         self.last_think_motion = float("-inf")
         self.audio_started = False
@@ -271,7 +273,7 @@ class SingleCharacterPerformance:
             self.motion_is_over = True
         text = str(segment.get("text") or "")
         translation = str(segment.get("translation") or "")
-        self.on_subtitle(text + ("\n" + translation if translation else ""))
+        self.on_dialogue(text, translation)
         self._emit_playback_event(segment, "playback_started")
 
     def _pump_pcm(self) -> None:

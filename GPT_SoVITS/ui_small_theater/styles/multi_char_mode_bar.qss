@@ -1,7 +1,7 @@
 /* 背景、音乐和字幕的分段选择，共用浅蓝轨道与白色滑块。 */
 QFrame#multiCharBgmModes, QFrame#multiCharBackgroundModes, QFrame#multiCharSubtitleModes {
-    background-color: #E4ECF7;
-    border: 1px solid #D6E1F0;
+    background-color: @TRACK@;
+    border: 1px solid @TRACK_BORDER@;
     border-radius: 7px;
 }
 
@@ -31,6 +31,6 @@ QToolButton#multiCharSubtitleMode:checked {
 
 QFrame#multiCharSceneSelection {
     background-color: #FFFFFF;
-    border: 1px solid #D0DDF0;
+    border: 1px solid @SLIDER_BORDER@;
     border-radius: 5px;
 }

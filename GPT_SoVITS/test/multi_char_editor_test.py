@@ -11,6 +11,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest
+from PyQt5.QtTest import QTest
 from PyQt5.QtWidgets import QApplication, QDialog, QMenu, QPushButton, QSlider, QVBoxLayout, QWidget
 from PyQt5.QtCore import Qt, QPoint, QPointF, QMimeData
 from PyQt5.QtGui import QDropEvent
@@ -531,6 +532,86 @@ def test_two_columns_stay_stable_across_scrollbar_visibility(editor, app):
         resources.deleteLater()
 
 
+def test_jump_from_second_to_25th_message(editor, app):
+    """长剧本直接定位目标句，不依次初始化沿途台词。"""
+    for i in range(2, 31):
+        editor.chat.message_list.append(Message.from_dict({"character_name": "B", "text": f"台词{i}"}))
+    editor.switch_message(1)
+    pager = editor.message_count
+    assert pager.page.text() == "2" and pager.total.text() == "/30"
+    editor.resource_window.activateWindow()
+    QTest.mouseClick(pager.page, Qt.LeftButton)
+    app.processEvents()
+    QTest.keyClicks(pager.page, "25")
+    QTest.keyClick(pager.page, Qt.Key_Return)
+    assert editor.message is editor.chat.message_list[24]
+    assert pager.page.text() == "25" and pager.total.text() == "/30"
+    assert editor.chat.message_list[23].performance_timeline is None
+    assert editor.previous.isEnabled() and editor.next.isEnabled()
+    editor.next.click()
+    assert pager.text() == "26/30"
+    pager.page.setText("30")
+    QTest.keyClick(pager.page, Qt.Key_Enter)
+    assert pager.text() == "30/30" and not editor.next.isEnabled()
+    pager.page.setText("1")
+    QTest.keyClick(pager.page, Qt.Key_Return)
+    assert pager.text() == "1/30" and not editor.previous.isEnabled()
+
+
+@pytest.mark.parametrize("value", ["", "0", "-1", "3", "1.5", "xyz", "9" * 50, "1"])
+def test_page_invalid_or_unchanged_keeps_drafts(editor, monkeypatch, value):
+    """非法页码或原页不触发草稿确认，非法输入提示范围。"""
+    from PyQt5.QtWidgets import QToolTip
+    hint = Mock()
+    monkeypatch.setattr(QToolTip, "showText", hint)
+    editor.chat.message_list.append(Message.from_dict({"character_name": "B", "text": "下一句"}))
+    editor.update_navigation()
+    editor.resolve_message_drafts = Mock()
+    page = editor.message_count.page
+    page.setText(value)
+    QTest.keyClick(page, Qt.Key_Return)
+    assert page.text() == "1" and editor.message_index() == 0
+    editor.resolve_message_drafts.assert_not_called()
+    if value != "1":
+        assert "1 至 2" in hint.call_args.args[1]
+    else:
+        hint.assert_not_called()
+
+
+@pytest.mark.parametrize("cancel", ["escape", "blur"])
+def test_unconfirmed_page_does_not_switch(editor, app, cancel):
+    """按 Esc 或移开焦点应放弃编辑，空格输入也不触发播放。"""
+    editor.chat.message_list.append(Message.from_dict({"character_name": "B", "text": "下一句"}))
+    editor.update_navigation()
+    page = editor.message_count.page
+    editor.resource_window.activateWindow()
+    page.setFocus()
+    app.processEvents()
+    QTest.keyClick(page, Qt.Key_Space)
+    assert not editor.playing
+    page.setText("2")
+    if cancel == "escape":
+        QTest.keyClick(page, Qt.Key_Escape)
+    else:
+        editor.next.setFocus()
+    assert page.text() == "1" and editor.message_index() == 0
+
+
+def test_page_jump_cancel_restores_page_and_text(editor, monkeypatch):
+    """取消保存或放弃输入后位置和草稿保持不变。"""
+    from PyQt5.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Cancel)
+    editor.chat.message_list.append(Message.from_dict({"character_name": "B", "text": "下一句"}))
+    editor.update_navigation()
+    editor.toggle_text_edit()
+    editor.original_input.setPlainText("未保存")
+    page = editor.message_count.page
+    page.setText("2")
+    QTest.keyClick(page, Qt.Key_Return)
+    assert page.text() == "1" and editor.message_index() == 0
+    assert editor.original_input.toPlainText() == "未保存"
+
+
 def test_switch_initializes_new_message_and_ignores_old_feedback(editor):
     """原位切句初始化目标、清空波形选择，并拒收旧句预览回执。"""
     original = editor.message
@@ -1039,6 +1120,7 @@ def test_synthesis_locks_navigation_and_exit_then_unlocks_on_failure(editor):
     assert editor.audio_busy
     assert not editor.next.isEnabled()
     assert not editor.previous.isEnabled() and not editor.add_message_button.isEnabled()
+    assert not editor.message_count.page.isEnabled()
     assert editor.message_count.text() == "1/2"
     editor.switch_message(1)
     editor.save()
@@ -1050,6 +1132,7 @@ def test_synthesis_locks_navigation_and_exit_then_unlocks_on_failure(editor):
     assert not editor.audio_busy
     assert editor.next.isEnabled()
     assert editor.add_message_button.isEnabled()
+    assert editor.message_count.page.isEnabled()
     assert editor.message_count.text() == "1/2"
     assert editor.message.audio_path == original.audio_path
 

@@ -31,7 +31,7 @@ import uuid
 
 from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLineEdit, QTextBrowser, QPushButton, QDesktopWidget, QHBoxLayout, \
     QFileDialog, QGridLayout, QScrollArea, QApplication, QLabel, QGroupBox, QDialog, QMessageBox, QMenu, QFormLayout, QDialogButtonBox, \
-    QToolButton, QStyle, QSlider, QListWidget, QListWidgetItem, QInputDialog, QComboBox, QListView, QStyledItemDelegate, QCheckBox, QButtonGroup
+    QToolButton, QStyle, QSlider, QListWidget, QListWidgetItem, QInputDialog, QComboBox, QListView, QStyledItemDelegate, QCheckBox
 
 from PyQt5.QtGui import QCloseEvent, QFontDatabase, QFont, QIcon, QTextCursor, QPalette
 
@@ -49,8 +49,8 @@ from live2d_support.runtime_adapter import detect_live2d_runtime_version
 from live2d_support.theater_cast import TheaterCast, theater_opening_names
 from ui_small_theater.multi_char_icons import set_button_icon, delete_message_icon, multi_char_icon
 from ui_small_theater.multi_char_menu import fit_menu_to_contents
-from ui_small_theater.multi_char_mode_bar import SceneModeBar
-from ui_small_theater.multi_char_style import editor_font, mode_bar_stylesheet
+from ui_small_theater.multi_char_mode_bar import SubtitleModeBar
+from ui_small_theater.multi_char_style import editor_font
 from ui_small_theater.multi_char_playback_highlight import PlaybackHighlight
 from ui_qt.components.change_ref_audio import ChangeReferenceAudioWindow
 from ui_qt.app_icon import application_icon
@@ -752,22 +752,9 @@ class SettingsDialog(QDialog):
         live2d_render_layout_top.setSpacing(row_spacing)
         subtitle_layout.setSpacing(row_spacing)
         subtitle_layout.addWidget(subtitle_label)
-        self.subtitle_mode_group = QButtonGroup(self)
-        self.subtitle_modes = SceneModeBar(self.subtitle_mode_group)
-        self.subtitle_modes.setObjectName("multiCharSubtitleModes")
-        self.subtitle_buttons = {}
-        for label, mode in (("仅原文", "original"), ("仅翻译", "translation"), ("原文与翻译", "both")):
-            button = QToolButton()
-            button.setObjectName("multiCharSubtitleMode")
-            button.setText(label)
-            button.setCheckable(True)
-            button.setCursor(Qt.PointingHandCursor)
-            button.setProperty("subtitleMode", mode)
-            self.subtitle_mode_group.addButton(button)
-            self.subtitle_buttons[mode] = button
-            self.subtitle_modes.layout().addWidget(button)
-        subtitle_mode = d_sakiko_config.multi_char_subtitle_mode.value
-        self.subtitle_buttons.get(subtitle_mode, self.subtitle_buttons["both"]).setChecked(True)
+        self.subtitle_modes = SubtitleModeBar(d_sakiko_config.multi_char_subtitle_mode.value, font, THEME_COLOR)
+        self.subtitle_mode_group = self.subtitle_modes.group
+        self.subtitle_buttons = self.subtitle_modes.buttons
         self.subtitle_mode_group.buttonClicked.connect(self.change_subtitle_mode)
         subtitle_layout.addWidget(self.subtitle_modes)
         subtitle_layout.addStretch()
@@ -808,10 +795,6 @@ class SettingsDialog(QDialog):
         layout.addLayout(bgm_volume_layout)
 
         self.setLayout(layout)
-        subtitle_style = mode_bar_stylesheet(font_pixels, text_color=THEME_COLOR)
-        self.subtitle_modes.setStyleSheet(subtitle_style)
-        # 白色滑块使用同一套规则，覆盖设置面板继承的通用底色。
-        self.subtitle_modes.highlight.setStyleSheet(subtitle_style)
 
         self.btn_sakiko_state.clicked.connect(parent.convert_sakiko_state)
         self.btn_live2d_fps.clicked.connect(self.change_l2d_fps)

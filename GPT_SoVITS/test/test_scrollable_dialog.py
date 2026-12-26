@@ -118,6 +118,44 @@ class ScrollableDialogTests(unittest.TestCase):
         QTest.mouseClick(dialog.convert_sakiko_state_btn, Qt.LeftButton)
         self.assertEqual(parent.commands, [("conv", "setting_button")])
 
+    def test_live2d_subtitle_mode_is_saved_and_sent_only_on_change(self) -> None:
+        parent = SettingsParent()
+        self.addCleanup(parent.close)
+        parent.change_char_queue = Mock()
+        with patch("qtUI.d_sakiko_config") as config:
+            config.live2d_subtitle_mode.value = "both"
+            dialog = SettingWindow(cast(ChatGUI, parent), "#7799CC", Mock())
+            self.show_dialog(dialog)
+            bar = dialog.subtitle_modes
+            self.assertEqual(bar.group.checkedButton().text(), "原文与翻译")
+            self.assertEqual([button.text() for button in bar.buttons.values()],
+                             ["仅原文", "仅翻译", "原文与翻译"])
+            self.assertGreater(bar.y(), dialog.change_l2d_fps_btn.geometry().bottom())
+            self.assertEqual(bar.highlight.geometry(), bar.buttons["both"].geometry())
+            highlight = bar.highlight.grab().toImage()
+            self.assertEqual(highlight.pixelColor(highlight.rect().center()).name(), "#ffffff")
+            parent.set_character_theme_seed = Mock()
+            dialog.parent_window_set_theme_color("#FF8899")
+            palette = derive_theme_palette("#FF8899")
+            self.assertIn(palette.text_accent, bar.styleSheet())
+            self.assertIn(palette.surface_selected, bar.styleSheet())
+            self.assertIn(palette.border_subtle, bar.highlight.styleSheet())
+            self.assertEqual(bar.group.checkedButton().text(), "原文与翻译")
+            config.set.assert_not_called()
+            bar.buttons["translation"].click()
+            self.assertEqual(bar.animation.endValue(), bar.buttons["translation"].geometry())
+            config.set.assert_called_once_with(config.live2d_subtitle_mode, "translation")
+            parent.change_char_queue.put.assert_called_once_with(
+                {"type": "set_subtitle_mode", "mode": "translation"})
+            config.live2d_subtitle_mode.value = "translation"
+            reopened = SettingWindow(cast(ChatGUI, parent), "#7799CC", Mock())
+            self.assertEqual(reopened.subtitle_modes.group.checkedButton().text(), "仅翻译")
+            self.assertEqual(parent.change_char_queue.put.call_count, 1)
+
+    def test_legacy_subtitle_queue_preserves_multiline_fields(self) -> None:
+        self.assertEqual(ChatGUI._format_live2d_display_text("（微笑）第一行\n第二行", "译文"),
+                         ("第一行\n第二行", "译文"))
+
     def test_feedback_reflows_and_keeps_focus_and_callback(self) -> None:
         """较长按钮在缩窄后竖排，恢复宽度后横排，原控件与连接保持有效。"""
         calls: list[str] = []

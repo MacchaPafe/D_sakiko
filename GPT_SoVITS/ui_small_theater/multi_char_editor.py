@@ -225,6 +225,72 @@ class EditorWindow(QWidget):
                 self.session.layout.minimize_stage(self.isMinimized())
 
 
+class MessagePager(QFrame):
+    """台词导航中的可编辑页码，回车确认，失焦或按 Esc 放弃输入。"""
+
+    requested = pyqtSignal(int)
+
+    def __init__(self):
+        """将当前页和只读总数紧凑排列，输入框随总页数调整宽度。"""
+        super().__init__()
+        self.setObjectName("multiCharPager")
+        self.page = QLineEdit()
+        self.page.setObjectName("multiCharPage")
+        self.page.setAlignment(Qt.AlignCenter)
+        self.page.setFocusPolicy(Qt.ClickFocus)  # 不抢走编排窗口默认的空格播放快捷键。
+        self.page.setAccessibleName("当前台词页码")
+        self.page.setToolTip("输入页码，按回车跳转，按 Esc 取消")
+        self.page.installEventFilter(self)
+        self.page.returnPressed.connect(self.submit)
+        self.total = QLabel()
+        self.total.setObjectName("multiCharMessageCount")
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(2)
+        layout.addWidget(self.page)
+        layout.addWidget(self.total)
+        self.current = self.count = 0
+
+    def set_position(self, current, count):
+        """同步已确认的位置，不把暂未提交的输入当作真实页码。"""
+        self.current, self.count = current, count
+        self.page.setText(str(current))
+        self.total.setText(f"/{count}")
+        metrics = self.page.fontMetrics()
+        self.page.setFixedWidth(metrics.horizontalAdvance("8" * max(2, len(str(count)))) + 16)
+
+    def text(self):
+        """返回已定位的台词序号和总数。"""
+        return f"{self.current}/{self.count}"
+
+    def eventFilter(self, watched, event):
+        """单击选中整个页码，未经确认的输入不触发切句。"""
+        if watched is self.page:
+            if event.type() == QEvent.MouseButtonRelease and event.button() == Qt.LeftButton:
+                if not self.page.hasSelectedText():
+                    self.page.selectAll()
+            elif event.type() == QEvent.FocusOut:
+                self.page.setText(str(self.current))
+            elif event.type() == QEvent.KeyPress and event.key() == Qt.Key_Escape:
+                self.page.clearFocus()
+                return True
+        return super().eventFilter(watched, event)
+
+    def submit(self):
+        """验证范围并恢复真实页码，切换成功后由导航刷新新位置。"""
+        value = self.page.text().strip()
+        target = int(value) if value.isdecimal() and len(value) <= 10 else 0
+        self.page.setText(str(self.current))
+        if not 1 <= target <= self.count:
+            self.page.selectAll()
+            QToolTip.showText(self.page.mapToGlobal(self.page.rect().bottomLeft()),
+                              f"请输入 1 至 {self.count} 之间的页码", self.page)
+            return
+        self.page.clearFocus()
+        if target != self.current:
+            self.requested.emit(target)
+
+
 class MultiCharEditor(QObject):
     """管理进入即初始化、编辑草稿、跨进程预览及退出恢复。"""
 
@@ -434,7 +500,8 @@ class MultiCharEditor(QObject):
         self.next.setEnabled(not self.audio_busy and 0 <= index < len(self.chat.message_list) - 1)
         self.add_message_button.setEnabled(not self.audio_busy and index >= 0)
         self.delete_message_button.setEnabled(not self.audio_busy and index >= 0)
-        self.message_count.setText(f"{index + 1 if index >= 0 else 0}/{len(self.chat.message_list)}")
+        self.message_count.setEnabled(not self.audio_busy and index >= 0)
+        self.message_count.set_position(index + 1, len(self.chat.message_list))
 
     def resolve_message_drafts(self):
         """切句或插句前处理文本与时间轴草稿，取消时留在原句。"""
@@ -458,10 +525,14 @@ class MultiCharEditor(QObject):
         return True
 
     def switch_message(self, step):
-        """处理当前草稿后原位切句，更新音频与四轨并隔离旧预览回执。"""
+        """按当前句的相对位置前后翻页。"""
+        self.jump_to_page(self.message_index() + 1 + step)
+
+    def jump_to_page(self, page):
+        """直接定位一页，逐页导航和输入页码共用草稿保护及预览刷新。"""
         index = self.message_index()
-        target_index = index + step
-        if index < 0 or not 0 <= target_index < len(self.chat.message_list):
+        target_index = page - 1
+        if index < 0 or index == target_index or not 0 <= target_index < len(self.chat.message_list):
             self.update_navigation()
             return
         if self.resolve_message_drafts():
@@ -676,10 +747,8 @@ class MultiCharEditor(QObject):
         self.delete_message_button.setIconSize(self.add_message_button.iconSize())
         self.delete_message_button.setStyleSheet(f"QToolButton:enabled {{ color: {DELETE_COLOR}; }}")
         self.delete_message_button.clicked.connect(self.delete_message)
-        self.message_count = QLabel()
-        self.message_count.setObjectName("multiCharMessageCount")
-        self.message_count.setAlignment(Qt.AlignCenter)
-        self.message_count.setAccessibleName("当前台词位置")
+        self.message_count = MessagePager()
+        self.message_count.requested.connect(self.jump_to_page)
         header.addWidget(self.previous)
         header.addWidget(self.message_count)
         header.addWidget(self.next)

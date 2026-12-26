@@ -113,6 +113,17 @@ class SegmentSyncTests(TestCase):
                     self.assertFalse(self.player.segment_motion_complete)
                     self.assertFalse(self.player.segment_text_complete)
 
+    def test_live2d_dialogue_receives_both_fields_once_at_playback_start(self):
+        self.player.on_dialogue = Mock()
+        segment = dict(self.segment(1), text="一行目\n二行目", translation="第一行\n第二行")
+        self.player.command(segment, self.model)
+        self.advance(100.)
+        self.player.on_dialogue.assert_not_called()
+        self.motions[0][0]()
+        self.advance(100.1)
+        self.player.on_dialogue.assert_called_once_with(segment["text"], segment["translation"])
+        self.audio.assert_called_once()
+
     def test_v2_long_audio_repeats_once_without_restarting_audio_or_text(self):
         """余量充足的 V2 追加仍遵循原回执逻辑。"""
         self.player._get_audio_duration_seconds.return_value = 20.0
