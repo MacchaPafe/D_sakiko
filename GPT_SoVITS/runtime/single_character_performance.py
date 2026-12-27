@@ -2,17 +2,20 @@
 
 from __future__ import annotations
 from collections import deque
+from collections.abc import Mapping
 import os
+import random
 import time
 import wave
 import pygame
 from live2d.utils.lipsync import WavHandler
 from live2d_support.motion_semantics import motion_group_for_emotion
+from live2d_support.motion_selection import select_random_motion
 from live2d_support.runtime_adapter import Live2DModelProtocol
 from log import get_logger
 from runtime.segment_pcm import SegmentPCM
 from runtime.lip_sync import mouth_frame_interval
-from runtime.speech_cue import follow_time, latest_follow_time, speech_pauses
+from runtime.speech_cue import MIN_SECONDS, follow_time, latest_follow_time, speech_pauses
 from performance_types import PerformanceSelection
 
 
@@ -56,14 +59,7 @@ class SingleCharacterPerformance:
         self.follow_pauses: tuple[float, list[tuple[float, float]]] | None = None
         self.follow_motion_end: float | None = None
         self.audio_started_at = 0.0
-        # 长音频动作循环状态机
-        self.long_audio_motion_threshold_seconds = 7.0  # 超过这个时长的音频才会触发
-        self.long_audio_motion_repeat_delay_seconds = 3.0  # 每次动作结束后等待这么久才触发下一次，防止动作切换过快
-        self.long_audio_motion_max_repeats = 1  # 最长音频动作循环的最大重复次数，防止某些极端长的音频导致动作一直循环，这也有点人机
-        self.long_audio_motion_repeat_count = 0
-        self.long_audio_motion_active = False
-        self.long_audio_motion_group = ""
-        self.long_audio_next_motion_at = 0.0
+        self.v2_follow_candidates: tuple[str, tuple[int, ...]] | None = None
         self.long_audio_duration_seconds = 0.0
         self.long_audio_path = ""
 
@@ -368,9 +364,8 @@ class SingleCharacterPerformance:
             apply_performance = getattr(model, "apply_performance", None)
             if self.independent_performance and callable(apply_performance):
                 self._reset_eye_open_transition()
-            self._prepare_long_audio_motion_loop(group, str(segment.get("audio_path") or ""))
+            self._prepare_long_audio_motion_loop(str(segment.get("audio_path") or ""))
             if self.independent_performance:
-                self.long_audio_motion_active = False
                 selection = PerformanceSelection.from_value(segment.get("performance"))
                 if selection and (selection.follow_motion or selection.follow_expression):
                     self.follow_selection = selection
@@ -383,7 +378,7 @@ class SingleCharacterPerformance:
                         on_start=on_start, on_finish=on_finish, restart_motion=True,
                     )
                 else:
-                    started = model.StartRandomMotion(group, 3, on_start, on_finish, position="C")
+                    started = self._start_dialogue_motion(model, group, on_start, on_finish)
             except Exception:
                 get_logger(__name__).exception("段落动作启动失败，保留语音与文字")
                 started = False
@@ -675,12 +670,9 @@ class SingleCharacterPerformance:
         self.follow_expression_at = None
         self.follow_pauses = None
         self.follow_motion_end = None
-        self.long_audio_motion_active = False
-        self.long_audio_motion_group = ""
-        self.long_audio_next_motion_at = 0.0
+        self.v2_follow_candidates = None
         self.long_audio_duration_seconds = 0.0
         self.long_audio_path = ""
-        self.long_audio_motion_repeat_count = 0
 
     def _get_audio_duration_seconds(self, audio_file_path: str) -> float:
         if not audio_file_path or not os.path.isfile(audio_file_path):
@@ -698,75 +690,71 @@ class SingleCharacterPerformance:
         except Exception:
             return 0.0
 
-    def _prepare_long_audio_motion_loop(self, motion_group: str, audio_file_path: str):
+    def _prepare_long_audio_motion_loop(self, audio_file_path: str):
         self._reset_long_audio_motion_loop()
-        duration = self._get_audio_duration_seconds(audio_file_path)
-        if duration < self.long_audio_motion_threshold_seconds:
-            return
-        self.long_audio_motion_active = True
-        self.long_audio_motion_group = motion_group
-        self.long_audio_next_motion_at = 0.0
-        self.long_audio_duration_seconds = duration
+        self.long_audio_duration_seconds = self._get_audio_duration_seconds(audio_file_path)
         self.long_audio_path = audio_file_path
-        self.long_audio_motion_repeat_count = 0
+
+    def _start_dialogue_motion(self, model, group, on_start, on_finish):
+        """V2 长句显式抽取起手，保留同一朝向组中其余动作的原生索引。"""
+        files = getattr(model, "motion_files_by_group", None)
+        if (getattr(model, "version", None) == "v2" and isinstance(files, Mapping)
+                and (self.long_audio_duration_seconds >= MIN_SECONDS or self._active_pcm() is not None)):
+            selected = select_random_motion(group, "C", files, files)
+            if selected is not None:
+                resolved, first = selected
+                # 同一个 .mtn 常被重复列出以增加权重，不能只排除一个索引。
+                paths = [os.path.normcase(os.path.normpath(path)) for path in files[resolved]]
+                alternatives = tuple(i for i, path in enumerate(paths) if path != paths[first])
+                if alternatives:
+                    started = model.StartMotion(resolved, first, 3, on_start, on_finish)
+                    if started:
+                        self.v2_follow_candidates = (resolved, alternatives)
+                    return started
+        return model.StartRandomMotion(group, 3, on_start, on_finish, position="C")
 
     def _update_long_audio_motion_loop(self, model):
-        if not self.long_audio_motion_active:
+        """V2 和 V3 共用 RMS 停顿、首动作留白、尾声保护与迟帧限制。"""
+        candidates = self.v2_follow_candidates
+        if not candidates or (self.active_segment is not None and not self.audio_started):
             return
-        if self.active_segment is not None and not self.audio_started:
-            # 原生动作的开始回调可能下一帧才到，不能在此提前丢掉长语音配置。
-            return
-        if not self.audio_busy():
-            self._reset_long_audio_motion_loop()
+        pcm = self._active_pcm()
+        if (not self.audio_busy() or (pcm and pcm.failed) or getattr(model, "version", None) != "v2"
+                or (self.active_segment is not None and (self.audio_failed or self.segment_error))):
+            self.v2_follow_candidates = None
             return
         if not self.motion_is_over:
             return
-        if not self.long_audio_motion_group:
-            self._reset_long_audio_motion_loop()
-            return
-        if self.long_audio_motion_repeat_count >= self.long_audio_motion_max_repeats:
-            return
-
-        now = time.time()
-        if self.long_audio_next_motion_at <= 0:
-            self.long_audio_next_motion_at = (
-                now + self.long_audio_motion_repeat_delay_seconds
-            )
-            return
-        if now < self.long_audio_next_motion_at:
-            return
-
-        if self.independent_performance or getattr(model, "version", None) == "v3":
-            self._reset_long_audio_motion_loop()
-            return
-        # V2 的追加动作也会阻塞下一句。只在准备追加时分析尾静音。
-        pcm = self._active_pcm()
+        position = pcm.position() if pcm else time.monotonic() - self.audio_started_at
+        if self.follow_motion_end is None:
+            self.follow_motion_end = position
         if pcm and not pcm.ended:
             return
-        try:
-            duration, gaps = speech_pauses(self.long_audio_path)
-        except (OSError, EOFError, wave.Error, ValueError):
-            duration, gaps = self.long_audio_duration_seconds, []
-        position = pcm.position() if pcm else time.monotonic() - self.audio_started_at
-        if position > latest_follow_time(duration, gaps):
-            self._reset_long_audio_motion_loop()
+        if self.follow_pauses is None:
+            # 流式首段直到 PCM 结束才有完整的录音路径。
+            path = self.active_segment.get("audio_path") if pcm else self.long_audio_path
+            try:
+                self.follow_pauses = speech_pauses(path)
+                self.follow_at = follow_time(*self.follow_pauses, self.follow_motion_end, position)
+            except (OSError, EOFError, wave.Error, ValueError, TypeError):
+                self.v2_follow_candidates = None
+                return
+        if self.follow_at is not None and position < self.follow_at:
             return
+        self.v2_follow_candidates = None
+        if (self.follow_at is None or position - self.follow_at > .20
+                or position > latest_follow_time(*self.follow_pauses)):
+            return
+
+        group, indices = candidates
         on_start, on_finish = self.onStartCallback, self.onFinishCallback
         if self.active_segment is not None:
             on_start, on_finish = self._segment_motion_callbacks(self.active_segment)
         self.motion_is_over = False
         try:
-            started = model.StartRandomMotion(
-                self.long_audio_motion_group, 3, on_start, on_finish, position="C",
-            )
+            started = model.StartMotion(group, random.choice(indices), 3, on_start, on_finish)
         except Exception:
             get_logger(__name__).exception("长语音追加动作失败，继续当前声音与文字")
             started = False
         if not started:
-            if self.active_segment is not None:
-                on_finish()
-            self.motion_is_over = True
-            self._reset_long_audio_motion_loop()
-            return
-        self.long_audio_motion_repeat_count += 1
-        self.long_audio_next_motion_at = 0.0
+            on_finish()

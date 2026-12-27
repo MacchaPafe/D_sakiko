@@ -660,9 +660,13 @@ class Live2DModule(SingleCharacterPerformance):
                 if not motion_group:
                     logger.warning("忽略未知情感标签：%s", emotion)
                     continue
-                self._prepare_long_audio_motion_loop(motion_group, this_turn_audio_file_path)
+                self._prepare_long_audio_motion_loop(this_turn_audio_file_path)
                 self.motion_is_over = False
-                started = model.StartRandomMotion(motion_group,3,lambda *args:self.onStartCallback_emotion_version(audio_file_path=this_turn_audio_file_path),self.onFinishCallback, position="C")
+                started = self._start_dialogue_motion(
+                    model, motion_group,
+                    lambda *args: self.onStartCallback_emotion_version(audio_file_path=this_turn_audio_file_path),
+                    self.onFinishCallback,
+                )
                 if not started:
                     self.onStartCallback_emotion_version(audio_file_path=this_turn_audio_file_path)
                     self.motion_is_over = True

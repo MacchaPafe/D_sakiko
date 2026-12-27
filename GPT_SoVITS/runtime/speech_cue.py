@@ -6,7 +6,7 @@ import wave
 import numpy as np
 
 MIN_SECONDS = 8.0
-TAIL_SECONDS = 2.5
+TAIL_SECONDS = 2.0
 
 
 def speech_pauses(path: str) -> tuple[float, list[tuple[float, float]]]:

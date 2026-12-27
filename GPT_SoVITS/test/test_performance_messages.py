@@ -169,7 +169,10 @@ def test_follow_time_guardrails():
     assert follow_time(7.99, [(4, 4.5)], None) is None
     assert follow_time(10.68, [(3.76, 4.46), (5.84, 6.36)], None) == 4.46
     assert follow_time(10.68, [(3.76, 4.46), (5.84, 6.36)], 6.02) is None
-    assert follow_time(10, [(6.9, 7.2), (9.5, 10)], 2) is None
+    # 扣除尾部静音后，剩余语音刚好 2 秒仍允许续接。
+    for motion_end in (2, None):
+        assert follow_time(10, [(6.9, 7.5), (9.5, 10)], motion_end) == 7.5
+        assert follow_time(10, [(6.9, 7.52), (9.5, 10)], motion_end) is None
     assert follow_time(15, [], 2) is None
 
 

@@ -17,6 +17,8 @@ class SegmentSyncTests(TestCase):
         self.model.is_motion_finished.return_value = False
         self.motions, self.events, self.subtitles = [], [], []
         self.model.StartRandomMotion.side_effect = self.start_motion
+        self.model.motion_files_by_group = {"happiness": ("a.mtn", "b.mtn")}
+        self.model.StartMotion.side_effect = lambda group, index, *args: self.start_motion(group, *args)
         self.model.apply_performance.side_effect = self.apply_performance
         self.player.on_event = self.events.append
         self.player.on_subtitle = self.subtitles.append
@@ -124,19 +126,29 @@ class SegmentSyncTests(TestCase):
         self.player.on_dialogue.assert_called_once_with(segment["text"], segment["translation"])
         self.audio.assert_called_once()
 
-    def test_v2_long_audio_repeats_once_without_restarting_audio_or_text(self):
-        """余量充足的 V2 追加仍遵循原回执逻辑。"""
+    @patch("runtime.single_character_performance.speech_pauses", return_value=(20., [(4.6, 5.), (8., 8.5)]))
+    def test_v2_long_audio_repeats_once_without_restarting_audio_or_text(self, pauses):
+        """固定等待期已过也必须等停顿；同组重复文件不能被再次选中。"""
+        self.model.motion_files_by_group["happiness_C"] = ("a.mtn", "b.mtn", "a.mtn")
         self.player._get_audio_duration_seconds.return_value = 20.0
         self.player.command(self.segment(1), self.model)
         self.player.command(self.segment(2), self.model)
         self.advance(100.0)
-        self.assertTrue(self.player.long_audio_motion_active)
+        self.assertIsNotNone(self.player.v2_follow_candidates)
         self.motions[0][0]()
         self.motions[0][1]()
         self.advance(101.0)
         self.advance(103.9)
         self.assertEqual(len(self.motions), 1)
         self.advance(104.0)
+        self.assertEqual(len(self.motions), 1)
+        self.advance(105.0)
+        pauses.assert_called_once_with("voice.wav")
+        first, second = self.model.StartMotion.call_args_list
+        self.assertEqual(first.args[0], "happiness_C")
+        self.assertEqual(second.args[0], "happiness_C")
+        files = self.model.motion_files_by_group["happiness_C"]
+        self.assertNotEqual(files[first.args[1]], files[second.args[1]])
         self.assertEqual(len(self.motions), 2)
         self.motions[1][0]()
         self.audio.assert_called_once()
@@ -151,6 +163,33 @@ class SegmentSyncTests(TestCase):
         self.advance(108.1)
         self.assertEqual(self.player.active_segment["segment_id"], 2)
 
+    def test_v2_single_distinct_motion_skips_even_with_pause(self):
+        self.player._get_audio_duration_seconds.return_value = 15.
+        self.model.motion_files_by_group["happiness"] = ("only.mtn",) * 6
+        self.player.command(self.segment(1), self.model)
+        self.advance(100.)
+        self.motions[0][0]()
+        self.motions[0][1]()
+        with patch("runtime.single_character_performance.speech_pauses", return_value=(15., [(4., 5.)])) as pauses:
+            self.advance(101.)
+            self.advance(105.)
+            pauses.assert_not_called()
+        self.assertEqual(len(self.motions), 1)
+        self.model.StartMotion.assert_not_called()
+
+    @patch("runtime.single_character_performance.speech_pauses", return_value=(15., []))
+    def test_v2_no_pause_never_falls_back_to_timer(self, pauses):
+        self.player._get_audio_duration_seconds.return_value = 15.
+        self.player.command(self.segment(1), self.model)
+        self.advance(100.)
+        self.motions[0][0]()
+        self.motions[0][1]()
+        self.advance(101.)
+        self.advance(104.)
+        self.advance(110.)
+        pauses.assert_called_once()
+        self.assertEqual(len(self.motions), 1)
+
     def test_v2_skip_repeat_near_end_without_blocking_next_segment(self):
         self.player._get_audio_duration_seconds.return_value = 9.
         self.player.command(self.segment(1), self.model)
@@ -158,8 +197,8 @@ class SegmentSyncTests(TestCase):
         self.advance(100.)
         self.motions[0][0]()
         self.motions[0][1]()
-        self.advance(105.5)
-        with patch("runtime.single_character_performance.speech_pauses", return_value=(9., [])):
+        with patch("runtime.single_character_performance.speech_pauses", return_value=(9., [(8., 8.5)])):
+            self.advance(105.5)
             self.advance(108.5)
         self.assertEqual(len(self.motions), 1)
         self.sound = False
@@ -174,10 +213,10 @@ class SegmentSyncTests(TestCase):
         self.advance(100.)
         self.motions[0][0]()
         self.motions[0][1]()
-        self.advance(102.3)
         with patch("runtime.single_character_performance.speech_pauses",
-                   return_value=(8.1, [(7.52, 8.1)])):
-            self.advance(105.3)
+                   return_value=(8.1, [(5., 5.6), (7.52, 8.1)])):
+            self.advance(102.3)
+            self.advance(105.65)
         self.assertEqual(len(self.motions), 1)
         self.assertTrue(self.player.segment_motion_complete)
 
@@ -188,10 +227,10 @@ class SegmentSyncTests(TestCase):
         self.motions[0][0]()
         self.motions[0][1]()
         with patch("runtime.single_character_performance.speech_pauses",
-                   return_value=(9., [(5., 5.96), (8.5, 9.)])):
+                   return_value=(9., [(6., 6.46), (8.5, 9.)])):
             self.advance(102.)
-            self.assertEqual(self.player.follow_at, 5.96)
-            self.advance(106.06)
+            self.assertEqual(self.player.follow_at, 6.46)
+            self.advance(106.56)
         self.model.apply_follow_up.assert_not_called()
 
     def test_v3_silence_overrides_motion_tail_each_frame_and_next_voice_resumes(self):
@@ -322,12 +361,13 @@ class SegmentSyncTests(TestCase):
         self.model.apply_follow_up.assert_not_called()
         self.assertIsNone(self.player.follow_at)
 
-    def test_repeat_limit_and_cancel_ignore_late_callbacks(self):
+    @patch("runtime.single_character_performance.speech_pauses", return_value=(40., [(4., 4.5), (7., 8.)]))
+    def test_repeat_limit_and_cancel_ignore_late_callbacks(self, pauses):
         """一次追加后不再循环，取消后的旧动作不能重播声音或结束新段。"""
         self.player._get_audio_duration_seconds.return_value = 40.0
         self.player.command(self.segment(1), self.model)
         self.advance(100.0)
-        for index, value in enumerate((101.0, 105.0)):
+        for index, value in enumerate((101.5, 105.0)):
             self.motions[index][0]()
             self.motions[index][1]()
             self.advance(value)
