@@ -95,7 +95,6 @@ class RepairDialogTest(unittest.TestCase):
 
         calls: list[str] = []
         dialog = MoreFunctionWindow(
-            lambda: None,
             derive_theme_palette("#7799CC"),
             check_update_fun=lambda: None,
             check_repair_fun=lambda: calls.append("repair"),
@@ -111,7 +110,6 @@ class RepairDialogTest(unittest.TestCase):
         from qtUI import MoreFunctionWindow
 
         dialog = MoreFunctionWindow(
-            lambda: None,
             derive_theme_palette("#7799CC"),
             check_update_fun=lambda: None,
             check_repair_fun=lambda: None,
@@ -123,7 +121,7 @@ class RepairDialogTest(unittest.TestCase):
             ["高级设置", "更多玩法", "资源下载", "程序维护与反馈"],
         )
         self.assertIs(dialog.text_label.parentWidget(), dialog.content_widget)
-        self.assertIs(dialog.close_program_button.parentWidget(), dialog)
+        self.assertFalse(hasattr(dialog, "close_program_button"))
 
 
 if __name__ == "__main__":

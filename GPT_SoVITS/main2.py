@@ -195,14 +195,12 @@ def main_thread() -> None:
             continue
 
         audio_gen.audio_language_choice = dp_chat.audio_language_choice
-        QT_message_queue.put("整理语言...")
 
         # --- 解析 LLM 回复为多个段落 ---
         segments = parse_llm_response(this_turn_response)
 
         # --- 逐段处理：流水线式语音合成 + 播放 ---
         for i, (text, translation, emotion_label) in enumerate(segments):
-            QT_message_queue.put(f"正在合成语音...{i+1}/{len(segments)}")
             cleaned_text = clean_text_for_audio(text)
 
             # 语音合成
@@ -324,7 +322,8 @@ if __name__=='__main__':
     audio_gen=audio_generator.AudioGenerate(log_queue=get_log_queue())
 
 
-    audio_gen.initialize(characters,QT_message_queue)
+    # 主聊天不订阅逐段合成进度，错误和交互命令仍走原有消息队列。
+    audio_gen.initialize(characters, None)
 
 
     def get_timestamp_from_filename(filepath):

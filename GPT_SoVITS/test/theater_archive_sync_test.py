@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import wave
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from queue import Queue
 from time import monotonic
 from types import SimpleNamespace
@@ -11,7 +13,7 @@ from unittest.mock import Mock
 import pytest
 from PyQt5.QtCore import QEvent, QUrl
 from PyQt5.QtTest import QTest
-from PyQt5.QtWidgets import QApplication, QMessageBox
+from PyQt5.QtWidgets import QApplication, QFileDialog, QMenu, QMessageBox
 
 from chat.chat import Chat, ChatManager, ChatType, Message, SmallTheaterPromptGenerator
 from runtime.runtime_lock import acquire_runtime_lock
@@ -85,6 +87,95 @@ def viewer(disk, app, monkeypatch):
         window.close()
         window.deleteLater()
         QTest.qWait(20)
+
+
+def test_main_toolbar_assets_and_status(viewer, monkeypatch):
+    window, _, _, _ = viewer
+    open_library = Mock()
+    monkeypatch.setattr("multi_char_main.open_asset_library", open_library)
+    row = window.top_layout
+    assert [row.itemAt(i).widget() for i in (0, 1, 3, 4, 5, 7)] == [
+        window.btn_settings, window.btn_close, window.btn_save, window.btn_assets,
+        window.play_bgm_btn, window.btn_toggle_chat_panel]
+    assert not window.btn_assets.icon().isNull()
+    window.btn_assets.click()
+    open_library.assert_called_once_with(window, window.bgm_player)
+    message = "当前角色：" + "角色名" * 100
+    window.handle_messages(message)
+    assert window.messages_box.toolTip() == message
+    assert len(window.messages_box.text()) < len(message)
+
+
+def test_sidebar_refresh_and_delete_other_script(viewer, disk, monkeypatch):
+    """右键删除非当前条目时，不能误删或重载正在展示的剧本。"""
+    window, _, _, commands = viewer
+    assert window.chat_manage_panel.isAncestorOf(window.btn_refresh)
+    assert window.top_layout.indexOf(window.btn_refresh) == -1
+    assert not hasattr(window, "btn_delete_chat")
+    current = window.current_chat
+    other = next(chat for chat in window.theater_chats() if chat is not current)
+    other.name = "准备删除"
+    window.refresh_chat_list()
+    manager = window.chat_manager
+    monkeypatch.setattr(manager, "save", partial(manager.save, disk))
+    monkeypatch.setattr(QMenu, "exec_", lambda menu, pos: next(a for a in menu.actions() if a.text() == "删除"))
+    prompts = []
+    monkeypatch.setattr(QMessageBox, "exec_", lambda box: prompts.append(box.text()) or QMessageBox.Yes)
+    item = window.chat_list.item(window.theater_chats().index(other))
+    window.show_chat_list_menu(window.chat_list.visualItemRect(item).center())
+    assert prompts == ["确定删除对话“准备删除”吗？"]
+    assert window.current_chat is current and commands.empty()
+    assert [chat.chat_id for chat in saved(disk).theater_chats()] == [current.chat_id]
+
+
+@pytest.mark.parametrize("suffix", ["zip", "json"])
+def test_sidebar_import_into_playback(viewer, disk, tmp_path, monkeypatch, suffix):
+    """导入后重读共享存档，再经真实舞台消息投影检查换人、编排和录音。"""
+    from chat.chat import _resolve_runtime_audio_path
+    window, _, _, commands = viewer
+    monkeypatch.setattr("chat.chat._project_root_dir", lambda: tmp_path)
+    monkeypatch.setattr(window.chat_manager, "save", partial(window.chat_manager.save, disk))
+    guest = SimpleNamespace(character_folder_name="C", character_name="C", live2d_json=None,
+                            has_valid_voice_model=lambda: False)
+    window.character_list.append(guest)
+    monkeypatch.setattr("character.GetCharacterAttributes", lambda: SimpleNamespace(
+        character_class_list=window.character_list))
+    audio = tmp_path / "line.wav"
+    with wave.open(str(audio), "wb") as stream:
+        stream.setparams((1, 2, 16000, 0, "NONE", ""))
+        stream.writeframes(bytes(32000))
+    timeline = {"characters": {"C": {"motions": [{"at_ms": 100}], "expressions": []}}}
+    scene = {"cast": ["C", "B"], "background": "day.png",
+             "bgm": {"action": "play", "file": "day.wav"}}
+    source = make_chat("source")
+    source.meta.theater.character_0.character_id = "A"
+    source.meta.theater.character_1.character_id = "B"
+    source.meta.theater.extra_character_ids = ["C"]
+    source.message_list.append(Message.from_dict(dict(character_name="C", speaker_id="C", text="换人",
+        scene_before=scene, performance_timeline=timeline, audio_path=str(audio))))
+    archive = tmp_path / f"script.{suffix}"
+    ChatManager([source]).export_chats_to_backup([source.chat_id], archive)
+    audio.unlink()
+    monkeypatch.setattr(QFileDialog, "getOpenFileName", lambda *args: (str(archive), ""))
+    notice = Mock()
+    monkeypatch.setattr(QMessageBox, "information", notice)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: pytest.fail(str(args[-1])))
+    window.btn_import.click()
+    assert "已导入 1 个小剧场" in notice.call_args.args[2]
+    assert window.chat_list.count() == 3
+    restored = saved(disk)
+    assert restored.get_chat_by_id("private") is not None
+    script = restored.theater_chats()[-1]
+    assert script.chat_id not in ("source", "a", "b")
+    assert script.meta.theater.extra_character_ids == ["C"]
+    window.switch_chat(script)
+    load = commands.get_nowait()
+    assert load["action"] == "load"
+    last = load["messages"][-1]
+    assert last["scene_before"] == scene and last["performance_timeline"] == timeline
+    assert [slot["character_name"] for slot in last["stage_slots"]["slots"]] == ["C", "B"]
+    with wave.open(str(_resolve_runtime_audio_path(last["audio_path"])), "rb") as stream:
+        assert stream.getnframes() == 16000
 
 
 def test_live_and_reloaded_links(app):

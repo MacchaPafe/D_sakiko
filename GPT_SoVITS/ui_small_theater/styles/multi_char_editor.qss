@@ -786,7 +786,7 @@ QLabel#multiCharBlackDurationLabel:disabled, QLabel#multiCharCapsuleDurationLabe
    multiCharTransitionPreview：独立演示句前阶段，不开始本句音频。
    multiCharBackgroundFile：当前背景文件名，点击重新选择图片。 */
 QToolButton#multiCharRefresh, QToolButton#multiCharCustomExpression,
-QToolButton#multiCharTransitionPreview,
+QToolButton#multiCharSceneAssets, QToolButton#multiCharTransitionPreview,
 QToolButton#multiCharBackgroundFile, QToolButton#multiCharBgmFile {
     color: #465B7A;
     background-color: #FFFFFF;
@@ -802,7 +802,7 @@ QToolButton#multiCharBackgroundFile, QToolButton#multiCharBgmFile {
 }
 
 QToolButton#multiCharRefresh:hover, QToolButton#multiCharCustomExpression:hover,
-QToolButton#multiCharTransitionPreview:hover,
+QToolButton#multiCharSceneAssets:hover, QToolButton#multiCharTransitionPreview:hover,
 QToolButton#multiCharBackgroundFile:hover, QToolButton#multiCharBgmFile:hover {
     color: #254EDB;
     background-color: #F4F8FE;

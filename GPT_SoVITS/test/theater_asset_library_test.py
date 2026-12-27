@@ -2,6 +2,7 @@
 from base64 import b64decode
 from io import BytesIO
 from threading import Event
+from unittest.mock import Mock, call
 
 from PIL import Image
 import pytest
@@ -25,6 +26,24 @@ def library(tmp_path):
     catalog.bgm.mkdir()
     Image.new("RGB", (1600, 800), "blue").save(catalog.backgrounds / "school.png")
     return catalog
+
+
+@pytest.mark.parametrize("muted", [True, False])
+def test_library_preview_restores_stage_mute(monkeypatch, muted):
+    from ui_small_theater import asset_library
+    stage = Mock()
+    stage.isMuted.return_value = muted
+    dialog = Mock()
+    monkeypatch.setattr(asset_library, "AssetLibrary", lambda parent: dialog)
+    def preview():
+        handler = dialog.music.player.stateChanged.connect.call_args.args[0]
+        handler(asset_library.QMediaPlayer.PlayingState)
+        handler(asset_library.QMediaPlayer.PausedState)
+        handler(asset_library.QMediaPlayer.PlayingState)
+    dialog.exec_.side_effect = preview
+    asset_library.open_asset_library(None, stage)
+    assert stage.setMuted.call_args_list == [call(True), call(muted), call(True), call(muted)]
+    dialog.deleteLater.assert_called_once()
 
 
 def test_catalog_state_and_recovery(library):
@@ -96,12 +115,37 @@ def test_manual_selection_and_state(library):
     assert dialog.use.isEnabled() and not dialog.state.isEnabled()
     dialog.description.setPlainText("校园")
     dialog.save.click()
-    assert dialog.state.isEnabled() and dialog.state.text() == "启用"
+    assert dialog.state.isEnabled() and dialog.state.isChecked()
+    assert dialog.cards[dialog.current][0].text() == "AI 编剧可选"
     dialog.state.click()
-    assert dialog.state.text() == "停用"
+    assert not dialog.state.isChecked()
+    assert dialog.cards[dialog.current][0].text() == "AI 编剧不可选"
     dialog.use.click()
     assert dialog.result() == QDialog.Accepted
     assert dialog.selected_path == str(library.backgrounds / "school.png")
+    dialog.deleteLater()
+    app.processEvents()
+
+
+def test_annotation_model_shared_across_images_and_hidden_for_music(library):
+    """没有选中图片也能设置标注模型，音乐页不展示图片标注入口。"""
+    app = QApplication.instance() or QApplication([])
+    dialog = AssetLibrary(catalog=library)
+    dialog.show()
+    wait_until(lambda: not dialog.busy)
+    assert dialog.bulk.isVisible() and dialog.bulk.text() == "批量标注"
+    for action in (dialog.ai, dialog.cards[dialog.current][1]):
+        assert action.isVisible() and action.text() == "AI 标注"
+        assert action.icon().isNull()
+    dialog.filter.setCurrentText("AI 可选")
+    assert dialog.current is None and dialog.models.isEnabled() and dialog.models.isVisible()
+    dialog.filter.setCurrentText("仅手动")
+    assert dialog.current == ("backgrounds", "school.png")
+    dialog.switch("bgm")
+    assert all(widget.isHidden() for widget in (dialog.models, dialog.model_label, dialog.bulk))
+    dialog.switch("backgrounds")
+    assert dialog.models.isVisible()
+    dialog.reject()
     dialog.deleteLater()
     app.processEvents()
 

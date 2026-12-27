@@ -803,6 +803,8 @@ class PetInteractionTests(TestCase):
         host = Mock()
         host.isVisible.return_value = False
         pet = host.desktop_controller.pet
+        host.chat_display.viewport.return_value.width.return_value = 640
+        host._status_notice.width.return_value = 200
         ChatGUI._set_message_box_text(host, "已更新世界书设置")
         pet.show_status.assert_not_called()
         ChatGUI._set_message_box_text(host, "语音合成失败", notify_pet=True)
@@ -810,6 +812,8 @@ class PetInteractionTests(TestCase):
         pet.reset_mock()
         host.isVisible.return_value = True
         ChatGUI._set_message_box_text(host, "语音合成失败", notify_pet=True)
+        host._status_notice.setText.assert_called_once_with("语音合成失败")
+        host._status_notice.show.assert_called_once()
         pet.show_status.assert_not_called()
 
     def test_switch_back_reuses_controller_and_preserves_pet_if_normal_start_fails(

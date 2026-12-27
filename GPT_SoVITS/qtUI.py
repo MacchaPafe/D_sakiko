@@ -201,7 +201,6 @@ class MoreFunctionWindow(ScrollableDialog):
 
     def __init__(
         self,
-        parent_window_close_fun: Callable[[], None],
         theme_palette: ThemePalette,
         check_update_fun: Callable[[], None] | None = None,
         check_repair_fun: Callable[[], None] | None = None,
@@ -213,7 +212,7 @@ class MoreFunctionWindow(ScrollableDialog):
         pet_mode: bool = False,
         parent: QWidget | None = None,
     ) -> None:
-        """创建功能分组和始终可见的退出按钮。"""
+        """创建可滚动的功能分组。"""
         super().__init__(parent, preferred_size=QSize(420, 720))
         self.setWindowTitle("更多功能...")
         layout = self.content_layout
@@ -311,11 +310,6 @@ class MoreFunctionWindow(ScrollableDialog):
         self.text_label.setProperty("dialogRole", "secondary")
         layout.addWidget(self.text_label)
         layout.addStretch()
-
-        self.close_program_button=QPushButton("退出程序")
-        self.close_program_button.clicked.connect(parent_window_close_fun)  # noqa
-        self.close_program_button.clicked.connect(self.close)  # noqa
-        self.footer_layout.addWidget(self.close_program_button)
 
         self.setStyleSheet(build_dialog_theme_stylesheet(theme_palette))
 
@@ -661,8 +655,6 @@ class SettingWindow(ScrollableDialog):
             self.change_reference_audio_btn.setEnabled(False)
         self.switch_live2d_text_btn=QPushButton("开启/关闭Live2D界面文本显示")
         self.switch_live2d_text_btn.clicked.connect(self.parent_window.toggle_live2d_text_display)
-        self.change_l2d_background_btn=QPushButton("切换Live2D背景")
-        self.change_l2d_background_btn.clicked.connect(self.change_l2d_background)
         self.edit_l2d_layout_btn=QPushButton("调整Live2D位置/大小")
         self.edit_l2d_layout_btn.clicked.connect(self.edit_live2d_layout)
         if not current_chara.live2d_json:
@@ -677,10 +669,8 @@ class SettingWindow(ScrollableDialog):
         setting_layout.addWidget(self.change_lan_btn,0,0,1,2)
         setting_layout.addWidget(self.clear_history_btn,1,0,1,2)
         setting_layout.addWidget(self.switch_voice_btn,2,0,1,2)
-        #setting_layout.addWidget(self.change_theme_color_btn,3,0,1,2)
-        setting_layout.addWidget(self.switch_live2d_text_btn,4,0,1,2)
-        setting_layout.addWidget(self.change_l2d_background_btn,5,0,1,2)
-        setting_layout.addWidget(self.change_l2d_fps_btn,6,0,1,2)
+        setting_layout.addWidget(self.switch_live2d_text_btn,3,0,1,2)
+        setting_layout.addWidget(self.change_l2d_fps_btn,4,0,1,2)
         from ui_small_theater.multi_char_mode_bar import SubtitleModeBar
         from ui_small_theater.multi_char_style import editor_font
         font = editor_font(parent_window)
@@ -692,7 +682,7 @@ class SettingWindow(ScrollableDialog):
         subtitle_layout.setSpacing(max(8, round(font.pixelSize() * 0.6)))
         subtitle_layout.addWidget(QLabel("Live2D 字幕内容"))
         subtitle_layout.addWidget(self.subtitle_modes)
-        setting_layout.addLayout(subtitle_layout,7,0,1,2)
+        setting_layout.addLayout(subtitle_layout,5,0,1,2)
         setting_group=QGroupBox("常用设置")
         setting_group.setLayout(setting_layout)
         setting_layout_2=QGridLayout()
@@ -747,8 +737,6 @@ class SettingWindow(ScrollableDialog):
         from ui_qt.components.change_ref_audio import ChangeReferenceAudioWindow
         change_ref_audio_window=ChangeReferenceAudioWindow(self.parent_window.current_character,self.audio_gen_module,QDesktopWidget().screenGeometry())
         change_ref_audio_window.exec_()
-    def change_l2d_background(self):
-        self.parent_window.run_input_command_text('change_l2d_background', 'setting_button')
     def change_l2d_fps(self):
         self.parent_window.run_input_command_text('switch_l2d_fps', 'setting_button')
         self.change_l2d_fps_btn.setText(f"Live2D渲染帧率：{self.parent_window.get_current_l2d_fps()}")
@@ -1627,19 +1615,14 @@ class ChatGUI(QWidget):
         self.chat_display.streamFinished.connect(self._refresh_send_button_state)  # noqa
         self.chat_display.streamFinished.connect(self._on_segment_text_finished)
 
-        self.messages_box = QTextBrowser()
-        self.messages_box.setStyleSheet("""
-                                    QTextBrowser {
-                                        background: transparent; 
-                                        border: none; 
-                                        
-                                        padding-left: 0px;
-                                        font-weight: bold;
-                                    }
-                                """)
-        self.messages_box.setPlaceholderText("这里是各种消息提示框...")
-        self.messages_box.setMaximumHeight(int(0.05*self.screen.height()))
-        self._set_message_box_idle()
+        self._status_notice = QLabel(self.chat_display.viewport())
+        self._status_notice.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._status_notice.setTextFormat(Qt.PlainText)
+        self._status_notice.setWordWrap(True)
+        self._status_notice.hide()
+        self._status_timer = QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.timeout.connect(self._status_notice.hide)
         self.update_banner = self._create_update_banner()
         self.user_input = MessageInput(self._theme_palette)
         self.themePaletteChanged.connect(self.user_input.set_theme_palette)  # noqa
@@ -1690,12 +1673,6 @@ class ChatGUI(QWidget):
         self.add_image_button.clicked.connect(self._handle_add_image_button_clicked)  # noqa
         self._refresh_add_image_button_state()
         self._connect_image_upload_config_signals()
-
-        self.save_dialog_btn=QToolButton()
-        self.save_dialog_btn.setIcon(QIcon("./icons/save.svg"))
-        self.save_dialog_btn.setFixedSize(int(self.screen.height()*0.04),int(self.screen.height()*0.04))
-        self.save_dialog_btn.setIconSize(QSize(int(self.screen.height()*0.04*0.6),int(self.screen.height()*0.04*0.6)))
-        self.save_dialog_btn.setToolTip("保存聊天记录")
 
         context_usage_sizing = resolve_context_usage_sizing(self.screen.height(), sys.platform)
         self.context_usage_indicator = ContextUsageIndicator(
@@ -1758,7 +1735,6 @@ class ChatGUI(QWidget):
         self.get_response_thread.start()
         #处理用户输入
         self.qt2dp_queue=qt2dp_queue
-        self.save_dialog_btn.clicked.connect(self.save_data)  # noqa
 
         self.user_input.sendRequested.connect(self.handle_user_input)  # noqa
         #处理各种消息
@@ -1809,35 +1785,6 @@ class ChatGUI(QWidget):
         self.talk_speed_slider.setRange(60, 140)
         self.talk_speed_slider.valueChanged.connect(self.set_talk_speed)  # noqa
 
-
-
-        self.change_l2d_model_btn = QToolButton()
-        self.change_l2d_model_btn.setIcon(QIcon('./icons/clothes.svg'))
-        self.change_l2d_model_btn.setFixedSize(self.save_dialog_btn.size())
-        self.change_l2d_model_btn.setIconSize(self.save_dialog_btn.iconSize())
-        self.change_l2d_model_btn.setToolTip("换装（更换或添加 Live2D 模型）")
-        self.change_l2d_model_btn.setAccessibleName("换装")
-        self.change_l2d_model_btn.clicked.connect(self.open_change_live2d_model_window)
-
-        self.setting_btn=QToolButton()
-        self.setting_btn.setIcon(QIcon('./icons/setting.svg'))
-        self.setting_btn.setFixedSize(int(self.screen.height()*0.04),int(self.screen.height()*0.04))
-        self.setting_btn.setIconSize(QSize(int(self.screen.height()*0.04*0.6),int(self.screen.height()*0.04*0.6)))
-        self.setting_btn.setToolTip('设置')
-        self.setting_btn.clicked.connect(self.open_setting_window)
-        self.more_function_button =QToolButton()
-        self.more_function_button.setIcon(QIcon('./icons/more.svg'))
-        self.more_function_button.setFixedSize(int(self.screen.height()*0.04),int(self.screen.height()*0.04))
-        self.more_function_button.setIconSize(QSize(int(self.screen.height()*0.04*0.6),int(self.screen.height()*0.04*0.6)))
-        self.more_function_button.setToolTip('更多功能')
-        self.more_function_button.clicked.connect(self.open_more_function_window)  # noqa
-        self.change_character_button = QToolButton()
-        self.change_character_button.setIcon(QIcon('./icons/chat_list.svg'))
-        self.change_character_button.setFixedSize(int(self.screen.height()*0.04),int(self.screen.height()*0.04))
-        self.change_character_button.setIconSize(QSize(int(self.screen.height()*0.04*0.6),int(self.screen.height()*0.04*0.6)))
-        self.change_character_button.setToolTip("展开/收起对话列表")
-        self.change_character_button.clicked.connect(self.toggle_chat_panel)  # noqa
-
         self.pause_second_label=QLabel(f"句间停顿时间(s)：{self.audio_gen.pause_second}")
         self.pause_second_label.setToolTip("调整句子之间的停顿时间，数值越大停顿越久。如果觉得生成质量不佳，适当调整一下。")
         self.pause_second_slider=QSlider(Qt.Horizontal)
@@ -1852,15 +1799,7 @@ class ChatGUI(QWidget):
         slider_layout.addWidget(self.pause_second_slider)
 
 
-        top_layout=QHBoxLayout()
-        top_layout.addWidget(self.messages_box,1)
-        top_layout.addWidget(self.change_l2d_model_btn,0)
-        top_layout.addWidget(self.save_dialog_btn,0)
-        top_layout.addWidget(self.change_character_button,0)
-        top_layout.addWidget(self.setting_btn,0)
-        top_layout.addWidget(self.more_function_button,0)
-
-        layout.addLayout(top_layout)
+        layout.addLayout(self._create_main_toolbar())
         layout.addWidget(self.update_banner)
         from ui_qt.components.chatgpt_announcement import ChatGPTAnnouncement
         self.chatgpt_announcement = ChatGPTAnnouncement(self)
@@ -2567,15 +2506,26 @@ class ChatGUI(QWidget):
         self.chat_sidebar.set_chats(chats, self.current_chat_id)
 
     def _set_message_box_text(self, message: str, *, notify_pet: bool = False) -> None:
-        """
-        用指定文本替换状态栏提示。
-        """
-        self.messages_box.clear()
-        self.messages_box.append(message)
+        """短暂显示操作反馈，不占用聊天布局或抢走输入焦点。"""
+        if self.isVisible():
+            notice = self._status_notice
+            palette = self._theme_palette
+            notice.setStyleSheet(
+                f"background: {palette.surface_tint}; color: {palette.text_primary};"
+                f"border: 1px solid {palette.border_subtle}; border-radius: 6px; padding: 5px 10px;"
+            )
+            notice.setText(message)
+            width = self.chat_display.viewport().width()
+            notice.setMaximumWidth(max(1, width - 16))
+            notice.adjustSize()
+            notice.move((width - notice.width()) // 2, 8)
+            notice.raise_()
+            notice.show()
+            self._status_timer.start(4500)
+            return
         controller = getattr(self, 'desktop_controller', None)
         if (
             notify_pet
-            and not self.isVisible()
             and controller is not None
             and controller.pet is not None
         ):
@@ -2584,12 +2534,6 @@ class ChatGUI(QWidget):
     def _show_runtime_status(self, message: str) -> None:
         """主窗口隐藏时，将需要用户关注的运行错误送到桌宠提示。"""
         self._set_message_box_text(message, notify_pet=True)
-
-    def _set_message_box_idle(self) -> None:
-        """
-        将状态栏恢复为固定空闲提示。
-        """
-        self._set_message_box_text("就绪")
 
     def toggle_chat_panel(self) -> None:
         """
@@ -3058,16 +3002,13 @@ class ChatGUI(QWidget):
             QMessageBox.warning(self, "请先保存聊天记录", storage_error)
             return False
         if self.is_chat_busy():
-            self.messages_box.clear()
-            self.messages_box.append(f"请等待当前回复完成后再{action_text}。")
+            self._set_message_box_text(f"请等待当前回复完成后再{action_text}。")
             return False
         if hasattr(self, "regen_thread") and self.regen_thread is not None and self.regen_thread.isRunning():
-            self.messages_box.clear()
-            self.messages_box.append(f"请等待当前音频重新生成完成后再{action_text}。")
+            self._set_message_box_text(f"请等待当前音频重新生成完成后再{action_text}。")
             return False
         if hasattr(self, "motion_complete_value") and not self.motion_complete_value.value:
-            self.messages_box.clear()
-            self.messages_box.append(f"请等待当前播放完成后再{action_text}。")
+            self._set_message_box_text(f"请等待当前播放完成后再{action_text}。")
             return False
         return True
 
@@ -3153,12 +3094,11 @@ class ChatGUI(QWidget):
         return bool(result.failed_paths)
 
     def _show_delete_success_message(self, success_message: str, audio_failed: bool) -> None:
-        """在消息栏展示删除结果。"""
-        self.messages_box.clear()
+        """提示删除结果。"""
         if audio_failed:
-            self.messages_box.append("已删除对话内容，但部分音频文件删除失败。")
+            self._set_message_box_text("已删除对话内容，但部分音频文件删除失败。")
         else:
-            self.messages_box.append(success_message)
+            self._set_message_box_text(success_message)
 
     def switch_to_next_chat(self) -> None:
         """
@@ -3419,7 +3359,7 @@ class ChatGUI(QWidget):
             self._show_input_option_status("推理设置保存失败")
 
     def _show_input_option_status(self, message: str) -> None:
-        """在顶部状态栏显示对话级选项的保存结果和生效时机。"""
+        """提示对话级选项的保存结果和生效时机。"""
 
         if "保存失败" not in message and self.is_chat_busy():
             message = f"{message}，将从下一轮对话生效"
@@ -4156,16 +4096,45 @@ class ChatGUI(QWidget):
             )
         self.refresh_current_chat_display()
 
+    def _create_main_toolbar(self) -> QHBoxLayout:
+        """左侧按功能分组，侧栏开关贴近右侧对话列表。"""
+        row = QHBoxLayout()
+        side = int(self.screen.height() * 0.04)
+        icon_size = int(side * 0.6)
+        self._toolbar_icons = {}
+
+        def button(icon, title, callback):
+            item = QToolButton()
+            item.setFixedSize(side, side)
+            item.setIconSize(QSize(icon_size, icon_size))
+            item.setToolTip(title)
+            item.setAccessibleName(title)
+            item.clicked.connect(callback)
+            self._toolbar_icons[item] = Path(__file__).resolve().parent / "icons" / f"{icon}.svg"
+            row.addWidget(item)
+            return item
+
+        self.setting_btn = button("setting", "设置", self.open_setting_window)
+        self.more_function_button = button("more", "更多功能", self.open_more_function_window)
+        self.close_program_button = button("power", "退出程序", self.close_program)
+        self._toolbar_separator = QFrame()
+        self._toolbar_separator.setFixedSize(max(1, round(side / 32)), round(side * 0.46))
+        row.addWidget(self._toolbar_separator, 0, Qt.AlignVCenter)
+        self.change_l2d_model_btn = button("clothes", "换装", self.open_change_live2d_model_window)
+        self.change_l2d_model_btn.setToolTip("换装（更换或添加 Live2D 模型）")
+        self.change_l2d_background_btn = button(
+            "live2d_background", "切换 Live2D 背景",
+            lambda: self.run_input_command_text("change_l2d_background", "toolbar"),
+        )
+        self.save_dialog_btn = button("save", "保存聊天记录", self.save_data)
+        row.addStretch()
+        self.change_character_button = button("chat_list", "展开/收起对话列表", self.toggle_chat_panel)
+        return row
+
     def _rebuild_toolbar_icons(self, color: str) -> None:
         """将主工具栏 SVG 图标重绘为指定的可读强调色。"""
-        icon_map = {
-            self.change_l2d_model_btn: './icons/clothes.svg',
-            self.setting_btn: './icons/setting.svg',
-            self.change_character_button: './icons/chat_list.svg',
-            self.save_dialog_btn: './icons/save.svg',
-            self.more_function_button: './icons/more.svg'
-        }
-        for btn, file in icon_map.items():
+        self._toolbar_separator.setStyleSheet(f"background: {self._theme_palette.border_subtle};")
+        for btn, file in self._toolbar_icons.items():
             try:
                 with open(file,'r',encoding='utf-8') as f:
                     orig_data=f.read()
@@ -4211,7 +4180,7 @@ class ChatGUI(QWidget):
     def set_pause_second(self):
         pause_second_value=self.pause_second_slider.value()
         self.audio_gen.pause_second=pause_second_value/100
-        self.pause_second_label.setText(f"句间停顿时间(s)：{self.audio_gen.pause_second:.2f}")
+        self.pause_second_label.setText(f"语气停顿时间(s)：{self.audio_gen.pause_second:.2f}")
         self.saved_talk_speed_and_pause_second[self.current_character.character_name]['pause_second']=self.audio_gen.pause_second  # noqa
 
 
@@ -4409,7 +4378,6 @@ class ChatGUI(QWidget):
         """打开更多功能，并按当前桌宠状态提供形态切换入口。"""
         controller = getattr(self,"desktop_controller",None)
         more_function_win=MoreFunctionWindow(
-            self.close_program,
             self._theme_palette,
             self.check_update_manual,
             self.check_repair_manual,
@@ -4424,7 +4392,7 @@ class ChatGUI(QWidget):
         more_function_win.exec_()
 
     def close_program(self):
-        self.run_input_command_text('bye', 'more_function_button')
+        self.run_input_command_text('bye', 'toolbar')
 
     def talk_speed_reset(self):
         saved_speed=self.saved_talk_speed_and_pause_second[self.current_character.character_name]['talk_speed']  # noqa
@@ -4617,8 +4585,7 @@ class ChatGUI(QWidget):
 
         message = self.current_chat.message_list[msg_index]
         if not Chat.can_edit_message(message):
-            self.messages_box.clear()
-            self.messages_box.append("这条消息不能编辑。")
+            self._set_message_box_text("这条消息不能编辑。")
             return
 
         dialog = MessageEditDialog(message, self)
@@ -4629,8 +4596,7 @@ class ChatGUI(QWidget):
         if message.character_name != "User":
             message.translation = dialog.edited_translation()
         self._save_after_message_content_edit(msg_index)
-        self.messages_box.clear()
-        self.messages_box.append("已保存消息修改。")
+        self._set_message_box_text("已保存消息修改。")
 
     def edit_and_resend_user_message(self, msg_index: int) -> None:
         """将历史用户消息移回输入框，并删除该消息及后续消息。"""
@@ -4642,8 +4608,7 @@ class ChatGUI(QWidget):
 
         message = self.current_chat.message_list[msg_index]
         if not Chat.can_edit_and_resend_user_message(message):
-            self.messages_box.clear()
-            self.messages_box.append("这条消息不能编辑并重发。")
+            self._set_message_box_text("这条消息不能编辑并重发。")
             return
 
         original_text = message.text
@@ -4711,8 +4676,7 @@ class ChatGUI(QWidget):
 
         message = self.current_chat.message_list[msg_index]
         if msg_index >= len(self.current_chat.message_list) - 1 or not Chat.can_rollback_to_message(message):
-            self.messages_box.clear()
-            self.messages_box.append("这条消息不能作为回溯位置。")
+            self._set_message_box_text("这条消息不能作为回溯位置。")
             return
 
         start = msg_index + 1
@@ -4748,8 +4712,7 @@ class ChatGUI(QWidget):
 
         last_user_index = self.current_chat.find_last_real_user_message_index()
         if msg_index != last_user_index:
-            self.messages_box.clear()
-            self.messages_box.append("只能重新生成最后一条用户消息的回复。")
+            self._set_message_box_text("只能重新生成最后一条用户消息的回复。")
             return
 
         message = self.current_chat.message_list[msg_index]
@@ -4781,8 +4744,7 @@ class ChatGUI(QWidget):
             append_user_message=False,
             context_usage_delay_ms=1300,
         )
-        self.messages_box.clear()
-        self.messages_box.append("正在重新生成本轮回复...")
+        self._set_message_box_text("正在重新生成本轮回复...")
 
     def _delete_current_chat_message_range(
         self,
@@ -4918,7 +4880,6 @@ class ChatGUI(QWidget):
             #     )
             #     self._regen_audio_timing = None
 
-        self._set_message_box_idle()
 
 
     def handle_response(self,response_text):
@@ -5086,9 +5047,6 @@ class ChatGUI(QWidget):
                     self.active_turn_message_indices = {
                         one for one in raw_message_indices if isinstance(one, int)
                     }
-                status_message = str(payload.get("message") or "")
-                if status_message:
-                    self._set_message_box_text(status_message)
                 self._refresh_send_button_state()
             return
         # 事件：当前对话轮次发生用户可见错误
@@ -5107,7 +5065,6 @@ class ChatGUI(QWidget):
                         if payload.get("refresh_audio"):
                             self.refresh_current_chat_display()
                         self.chat_display.complete_feedback_turn()
-                    self._set_message_box_idle()
                 else:
                     self.refresh_current_chat_display()
                 self.refresh_chat_list()
@@ -5341,8 +5298,7 @@ class ChatGUI(QWidget):
             self._finish_current_stream_immediately()
 
         self._clear_active_turn()
-        self.messages_box.clear()
-        self.messages_box.append("已终止当前回复")
+        self._set_message_box_text("已终止当前回复")
         self.refresh_chat_list()
         self.schedule_context_usage_refresh()
         if not self._save_chat():
@@ -5383,8 +5339,7 @@ class ChatGUI(QWidget):
             return False
         if not self.run_input_command_text(text, "send_button"):
             if text.strip().startswith("/"):
-                self.messages_box.clear()
-                self.messages_box.append(f"未知命令：{text.strip()}")
+                self._set_message_box_text(f"未知命令：{text.strip()}")
                 return True
             return False
         return True
@@ -5412,7 +5367,7 @@ class ChatGUI(QWidget):
 
     def _should_skip_command_confirm(self, spec: CommandSpec, source: str) -> bool:
         """判断某个来源触发的命令是否可以跳过二次确认。"""
-        return spec.command == "bye" and source == "more_function_button"
+        return spec.command == "bye" and source == "toolbar"
 
     def _execute_confirmed_input_command(self, spec: CommandSpec, source: str, payload: str) -> None:
         """执行已经通过确认的输入框命令。"""
@@ -5727,21 +5682,18 @@ class ChatGUI(QWidget):
         try:
             payload = json.loads(payload_text)
         except json.JSONDecodeError:
-            self.messages_box.clear()
-            self.messages_box.append("抽签命令解析失败：JSON 格式错误")
+            self._set_message_box_text("抽签命令解析失败：JSON 格式错误")
             return
 
         title = str(payload.get("title") or "随机抽签")
         options_raw = payload.get("options") or []
         if not isinstance(options_raw, list):
-            self.messages_box.clear()
-            self.messages_box.append("抽签命令解析失败：options 不是数组")
+            self._set_message_box_text("抽签命令解析失败：options 不是数组")
             return
 
         options = [str(one).strip() for one in options_raw if str(one).strip()]
         if len(options) < 2:
-            self.messages_box.clear()
-            self.messages_box.append("抽签命令解析失败：候选项少于 2 个")
+            self._set_message_box_text("抽签命令解析失败：候选项少于 2 个")
             return
 
         lottery_chat_id = self.current_chat_id
@@ -5755,8 +5707,7 @@ class ChatGUI(QWidget):
                 self.conversation_runtime.queue_internal(lottery_chat_id, internal_event)
             else:
                 self.qt2dp_queue.put(internal_event)
-            self.messages_box.clear()
-            self.messages_box.append(f"抽签结果：{winner}")
+            self._set_message_box_text(f"抽签结果：{winner}")
 
         dialog = LotteryDialog(title=title, options=options, on_result=_on_lottery_result, parent=self)
         self._lottery_dialog_ref = dialog
@@ -5775,8 +5726,7 @@ class ChatGUI(QWidget):
         if self._dispatch_message_command(message):
             return
 
-        self.messages_box.clear()
-        self.messages_box.append(message)
+        self._set_message_box_text(message)
 
 if __name__=='__main__':
     from PyQt5.QtWidgets import QApplication

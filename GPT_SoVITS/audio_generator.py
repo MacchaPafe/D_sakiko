@@ -237,7 +237,7 @@ class AudioGenerate:
         except Exception:
             return None
 
-    def initialize(self, character_list: list[CharacterAttributes], message_queue: queue.Queue) -> None:
+    def initialize(self, character_list: list[CharacterAttributes], message_queue: queue.Queue | None) -> None:
         """初始化语音生成模块并启动 worker 进程。"""
         self.character_list = character_list
         self.message_queue = message_queue

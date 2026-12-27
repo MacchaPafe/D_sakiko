@@ -69,6 +69,17 @@ def test_cancel_music_selection_keeps_original_scene(editor, monkeypatch):
     assert [call.args[0] for call in editor.owner.bgm_player.setMuted.call_args_list] == [True, False]
 
 
+def test_scene_library_before_preview_works_while_collapsed(editor, monkeypatch):
+    open_library = Mock()
+    monkeypatch.setattr("ui_small_theater.multi_char_editor.open_asset_library", open_library)
+    assert editor.scene_body.isHidden()
+    assert editor.scene_assets.isVisible() and not editor.scene_assets.icon().isNull()
+    assert editor.scene_assets.geometry().right() < editor.transition_preview.x()
+    editor.scene_assets.click()
+    open_library.assert_called_once_with(editor.resource_window, editor.owner.bgm_player)
+    assert editor.scene_body.isHidden()
+
+
 def test_scene_preview_is_in_header_and_available_on_first_sentence(editor, app):
     from PyQt5.QtTest import QTest
     assert editor.scene_body.isHidden()

@@ -70,7 +70,7 @@ class ScrollableDialogTests(unittest.TestCase):
     def make_more_dialog(self) -> MoreFunctionWindow:
         """启用所有可选入口，覆盖内容最多的情况。"""
         return MoreFunctionWindow(
-            lambda: None, derive_theme_palette("#7799CC"),
+            derive_theme_palette("#7799CC"),
             check_update_fun=lambda: None, check_repair_fun=lambda: None,
             feedback_fun=lambda: None, feedback_history_fun=lambda: None,
             feedback_admin_fun=lambda: None, toggle_pet_fun=lambda: None,
@@ -91,19 +91,12 @@ class ScrollableDialogTests(unittest.TestCase):
                 self.assertGreaterEqual(button.width(), button.minimumSizeHint().width())
                 self.assertGreaterEqual(button.height(), button.minimumSizeHint().height())
 
-    def test_more_functions_scroll_and_fixed_exit(self) -> None:
-        """全部功能可以滚动访问，退出按钮始终固定且保留回调。"""
+    def test_more_functions_scroll_without_exit(self) -> None:
+        """全部功能可以滚动访问，退出入口已移至主工具栏。"""
         dialog = self.make_more_dialog()
         self.show_dialog(dialog)
-        exit_position = dialog.close_program_button.pos()
         self.assert_buttons_reachable(dialog)
-        self.assertEqual(dialog.close_program_button.pos(), exit_position)
-        self.assertTrue(dialog.rect().contains(dialog.close_program_button.geometry()))
-        calls: list[str] = []
-        dialog.close_program_button.clicked.connect(lambda: calls.append("exit"))
-        QTest.mouseClick(dialog.close_program_button, Qt.LeftButton)
-        self.assertEqual(calls, ["exit"])
-        self.assertFalse(dialog.isVisible())
+        self.assertFalse(any(btn.text() == "退出程序" for btn in dialog.findChildren(QPushButton)))
 
     def test_settings_scroll_and_existing_actions(self) -> None:
         """设置项可达且角色状态切换和资源禁用状态不受布局影响。"""
@@ -160,7 +153,7 @@ class ScrollableDialogTests(unittest.TestCase):
         """较长按钮在缩窄后竖排，恢复宽度后横排，原控件与连接保持有效。"""
         calls: list[str] = []
         dialog = MoreFunctionWindow(
-            lambda: None, derive_theme_palette("#7799CC"),
+            derive_theme_palette("#7799CC"),
             feedback_fun=lambda: calls.append("feedback"), feedback_history_fun=lambda: None,
         )
         buttons = {button.text(): button for button in dialog.findChildren(QPushButton)}

@@ -36,7 +36,7 @@ from ui_small_theater.multi_char_style import editor_font, editor_stylesheet
 from ui_small_theater.multi_char_timeline import MultiCharTimeline, MIME, _character_pill_color
 from ui_small_theater.multi_char_windows import MultiCharWindowLayout
 from ui_qt.components.custom_bgm_dialog import BGM_DIRECTORY
-from .asset_library import AssetLibrary
+from .asset_library import AssetLibrary, open_asset_library
 from ui_constants import char_info_json
 
 
@@ -934,6 +934,14 @@ class MultiCharEditor(QObject):
         self.scene_summary.setTextFormat(Qt.PlainText)
         self.scene_summary.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
         header.addWidget(self.scene_summary, 1)
+        self.scene_assets = QToolButton()
+        self.scene_assets.setObjectName("multiCharSceneAssets")
+        self.scene_assets.setText("素材库")
+        self.scene_assets.setToolTip("管理背景图片和背景音乐")
+        set_button_icon(self.scene_assets, "folder", self.resource_window)
+        self.scene_assets.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.scene_assets.clicked.connect(lambda: open_asset_library(self.resource_window, self.owner.bgm_player))
+        header.addWidget(self.scene_assets)
         self.transition_preview = QToolButton()
         self.transition_preview.setObjectName("multiCharTransitionPreview")
         self.transition_preview.setText("预览")

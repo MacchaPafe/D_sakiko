@@ -55,6 +55,52 @@ class _FakeConfigItem:
         self.valueChanged = _FakeConfigSignal()
 
 
+class MainToolbarTestCase(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_background_next_to_costume_uses_existing_command_and_theme(self):
+        host = mock.Mock(_theme_palette=TEST_THEME_PALETTE)
+        host.screen.height.return_value = 1080
+        host.input_command_matcher = InputCommandMatcher(build_default_input_command_specs())
+        host.run_input_command_text = MethodType(ChatGUI.run_input_command_text, host)
+        bar = ChatGUI._create_main_toolbar(host)
+        self.assertEqual(bar.count(), 9)
+        self.assertIs(bar.itemAt(0).widget(), host.setting_btn)
+        self.assertIs(bar.itemAt(1).widget(), host.more_function_button)
+        self.assertIs(bar.itemAt(2).widget(), host.close_program_button)
+        self.assertIs(bar.itemAt(3).widget(), host._toolbar_separator)
+        self.assertIs(bar.itemAt(4).widget(), host.change_l2d_model_btn)
+        self.assertIs(bar.itemAt(6).widget(), host.save_dialog_btn)
+        self.assertIsNotNone(bar.itemAt(7).spacerItem())
+        self.assertIs(bar.itemAt(8).widget(), host.change_character_button)
+        background = bar.itemAt(5).widget()
+        self.assertIs(background, host.change_l2d_background_btn)
+        self.assertEqual(background.size(), host.change_l2d_model_btn.size())
+        ChatGUI._rebuild_toolbar_icons(host, "#cc5522")
+        self.assertFalse(background.icon().isNull())
+        self.assertFalse(host.close_program_button.icon().isNull())
+        background.click()
+        host._execute_input_command.assert_called_once()
+        self.assertEqual(host._execute_input_command.call_args.args[0].command, "change_l2d_background")
+
+    def test_toolbar_exit_quits_directly_but_typed_command_still_confirms(self):
+        host = mock.Mock()
+        host.screen.height.return_value = 1080
+        host.input_command_matcher = InputCommandMatcher(build_default_input_command_specs())
+        for name in ("close_program", "run_input_command_text", "_execute_input_command",
+                     "_should_skip_command_confirm", "_execute_confirmed_input_command"):
+            setattr(host, name, MethodType(getattr(ChatGUI, name), host))
+        bar = ChatGUI._create_main_toolbar(host)
+        bar.itemAt(2).widget().click()
+        host._confirm_dangerous_command.assert_not_called()
+        host.desktop_controller.quit.assert_called_once()
+        host.run_input_command_text("/bye", "input")
+        host._confirm_dangerous_command.assert_called_once()
+        host.desktop_controller.quit.assert_called_once()
+
+
 class ImageUploadButtonConfigSignalTestCase(unittest.TestCase):
     """验证模型配置变化会立即刷新图片按钮。"""
 

@@ -25,11 +25,11 @@ from ui_qt.components.custom_bgm_dialog import (
 )
 
 import time,copy
-from ui_small_theater.asset_library import AssetLibrary
+from ui_small_theater.asset_library import AssetLibrary, open_asset_library
 import zipfile
 import uuid
 
-from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLineEdit, QTextBrowser, QPushButton, QDesktopWidget, QHBoxLayout, \
+from PyQt5.QtWidgets import QWidget, QVBoxLayout, QLineEdit, QTextBrowser, QPushButton, QDesktopWidget, QHBoxLayout, QSizePolicy, \
     QFileDialog, QGridLayout, QScrollArea, QApplication, QLabel, QGroupBox, QDialog, QMessageBox, QMenu, QFormLayout, QDialogButtonBox, \
     QToolButton, QStyle, QSlider, QListWidget, QListWidgetItem, QInputDialog, QComboBox, QListView, QStyledItemDelegate, QCheckBox
 
@@ -540,6 +540,18 @@ class ElementEditorDialog(QDialog):
         }
 
 
+class TheaterStatusLabel(QLabel):
+    """状态始终只占一行，窗口变宽时重新展开，悬停可读完整消息。"""
+
+    def setText(self, text):
+        self.setToolTip(text)
+        super().setText(self.fontMetrics().elidedText(" ".join(text.splitlines()), Qt.ElideRight, self.width()))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.setText(self.toolTip())
+
+
 class InteractiveChatBrowser(QTextBrowser):
     # 定义一个信号：当用户点击"编辑"时，发送该链接对应的索引号
     edit_signal = pyqtSignal(int)
@@ -777,9 +789,6 @@ class SettingsDialog(QDialog):
         btn_open_motion_editor.clicked.connect(self.open_motion_editor)
         more_function_layout.addWidget(btn_open_global_settings)
         more_function_layout.addWidget(btn_open_motion_editor)
-        self.btn_assets = QPushButton("小剧场素材库")
-        self.btn_assets.clicked.connect(self.open_assets)
-        more_function_layout.addWidget(self.btn_assets)
         more_function_group.setLayout(more_function_layout)
         layout.addWidget(more_function_group)
 
@@ -809,19 +818,6 @@ class SettingsDialog(QDialog):
                 button.setStyleSheet("QPushButton:disabled { color: #A6B3C7; }")
             self.btn_set_bgm.setToolTip("在编排器场景配置中切换 BGM")
         self.refresh_roles()
-
-    def open_assets(self):
-        """素材库从当前设置窗口打开，编排模式下也可独立预览。"""
-        dialog = AssetLibrary(self)
-        stage = self.parent_gui.bgm_player
-        muted = stage.isMuted()
-        dialog.music.player.stateChanged.connect(
-            lambda state: stage.setMuted(muted or state == QMediaPlayer.PlayingState))
-        try:
-            dialog.exec_()
-        finally:
-            stage.setMuted(muted)
-            dialog.deleteLater()
 
     def refresh_roles(self):
         """主界面允许全剧换装，编排器和语音卡沿用当前两席。"""
@@ -1067,20 +1063,10 @@ class ViewerGUI(QWidget):
         self._audio_fill = None
         self._generation_context = None
 
-        # 消息框高度自适应 (屏幕高度的 6%)
-        self.messages_box = QTextBrowser()
-        self.messages_box.setPlaceholderText("这里是消息提示框...")
-        self.messages_box.setMaximumHeight(int(0.05 * self.scr_h))
-        # 消息框样式微调：去掉边框，融入背景
-        self.messages_box.setStyleSheet("""
-                    QTextBrowser {
-                        background: transparent; 
-                        border: none; 
-                        color: #7799CC; 
-                        padding-left: 0px;
-                        font-weight: bold;
-                    }
-                """)
+        self.messages_box = TheaterStatusLabel()
+        self.messages_box.setTextFormat(Qt.PlainText)
+        self.messages_box.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+        self.messages_box.setStyleSheet("color:#607a9f; background:transparent; border:none;")
 
         # === 2. 顶部工具栏 (Tool Bar) ===
         self.top_layout = QHBoxLayout()
@@ -1115,10 +1101,11 @@ class ViewerGUI(QWidget):
 
         self.play_bgm_btn=create_tool_btn("播放/暂停bgm",self.toggle_bgm)
         self.play_bgm_btn.setIcon(QIcon('./icons/music.png'))
-        self.btn_refresh = create_tool_btn("刷新剧本列表", self.refresh_theater_scripts)
-        self.btn_refresh.setIcon(QIcon("./icons/refresh.svg"))
         self.btn_save = create_tool_btn( "保存对话记录", self.save_history_data)
         self.btn_save.setIcon(QIcon('./icons/save.png'))
+        self.btn_assets = create_tool_btn("小剧场素材库", lambda: open_asset_library(self, self.bgm_player))
+        self.btn_assets.setAccessibleName("素材库")
+        self.btn_assets.setIcon(multi_char_icon("folder"))
         self.btn_settings = create_tool_btn( "设置", self.open_settings_dialog)
         self.btn_settings.setIcon(QIcon('./icons/setting.png'))
         self.btn_toggle_chat_panel = create_tool_btn("收起对话列表", self.toggle_chat_manage_panel)
@@ -1126,14 +1113,17 @@ class ViewerGUI(QWidget):
         self.btn_close = create_tool_btn( "退出小剧场", self.close_program)
         self.btn_close.setIcon(QIcon('./icons/exit.png'))
 
-        # 布局：左边是消息框，中间弹簧，右边是三个按钮
-        self.top_layout.addWidget(self.messages_box,1)
-        self.top_layout.addWidget(self.play_bgm_btn,0)
-        self.top_layout.addWidget(self.btn_refresh,0)
-        self.top_layout.addWidget(self.btn_save,0)
-        self.top_layout.addWidget(self.btn_settings,0)
-        self.top_layout.addWidget(self.btn_toggle_chat_panel,0)
-        self.top_layout.addWidget(self.btn_close,0)
+        self.top_layout.addWidget(self.btn_settings)
+        self.top_layout.addWidget(self.btn_close)
+        separator = QWidget()
+        separator.setFixedSize(max(1, round(icon_btn_size / 32)), round(icon_btn_size * .46))
+        separator.setStyleSheet("background:#cadaec;")
+        self.top_layout.addWidget(separator, 0, Qt.AlignVCenter)
+        self.top_layout.addWidget(self.btn_save)
+        self.top_layout.addWidget(self.btn_assets)
+        self.top_layout.addWidget(self.play_bgm_btn)
+        self.top_layout.addStretch()
+        self.top_layout.addWidget(self.btn_toggle_chat_panel)
 
         # === 3. 底部大按钮 (Generate Button) ===
         self.edit_script_btn = QPushButton("进入剧本编排")
@@ -1171,6 +1161,7 @@ class ViewerGUI(QWidget):
         # === 4. 整体布局（右侧对话管理） ===
         content_layout = QVBoxLayout()
         content_layout.addLayout(self.top_layout)
+        content_layout.addWidget(self.messages_box)
         content_layout.addWidget(self.chat_display)
         content_layout.addSpacing(int(self.scr_h * 0.01))
         content_layout.addLayout(bottom_action_layout)
@@ -1178,9 +1169,6 @@ class ViewerGUI(QWidget):
         self.btn_new_chat = QPushButton("+ 新建对话")
         self.btn_new_chat.setObjectName("PrimaryBtn")
         self.btn_new_chat.clicked.connect(self.create_new_chat)
-
-        self.btn_delete_chat = QPushButton("删除对话")
-        self.btn_delete_chat.clicked.connect(self.delete_current_chat)
 
         self.chat_list = DragDropListWidget()
         self.chat_list.setContextMenuPolicy(Qt.CustomContextMenu)
@@ -1191,10 +1179,15 @@ class ViewerGUI(QWidget):
         self.chat_manage_panel = QGroupBox("对话列表")
         chat_manage_layout = QVBoxLayout()
         chat_manage_layout.addWidget(self.btn_new_chat)
-        chat_manage_layout.addWidget(self.btn_delete_chat)
-        import_button = QPushButton("导入对话…")
-        import_button.clicked.connect(self.import_theater_archive)
-        chat_manage_layout.addWidget(import_button)
+        list_actions = QHBoxLayout()
+        self.btn_import = QPushButton("导入对话…")
+        self.btn_import.clicked.connect(self.import_theater_archive)
+        list_actions.addWidget(self.btn_import, 1)
+        self.btn_refresh = create_tool_btn("刷新剧本列表", self.refresh_theater_scripts)
+        self.btn_refresh.setAccessibleName("刷新剧本列表")
+        self.btn_refresh.setIcon(QIcon("./icons/refresh.svg"))
+        list_actions.addWidget(self.btn_refresh)
+        chat_manage_layout.addLayout(list_actions)
         chat_manage_layout.addWidget(self.chat_list, 1)
         self.chat_manage_panel.setLayout(chat_manage_layout)
         self.chat_manage_panel.setMinimumWidth(int(self.scr_w * 0.18))
@@ -1429,6 +1422,7 @@ class ViewerGUI(QWidget):
         if item is None:
             return
 
+        target = item.data(Qt.UserRole)
         menu = QMenu(self)
         export_action = menu.addAction("导出此对话…")
         rename_action = menu.addAction("重命名")
@@ -1439,14 +1433,13 @@ class ViewerGUI(QWidget):
         selected_action = menu.exec_(self.chat_list.mapToGlobal(pos))
 
         if selected_action == export_action:
-            self.export_theater_archive(item.data(Qt.UserRole))
+            self.export_theater_archive(target)
         elif selected_action == rename_action:
             self.rename_chat(item)
         elif selected_action == clone_action:
-            self.clone_theater_chat(item.data(Qt.UserRole))
+            self.clone_theater_chat(target)
         elif selected_action == delete_action:
-            self.chat_list.setCurrentItem(item)
-            self.delete_current_chat()
+            self.delete_current_chat(target)
 
     def clone_theater_chat(self, source: Chat) -> None:
         """预留空闲舞台后再复制，防止保存和切换副本期间启动播放。"""
@@ -1544,13 +1537,16 @@ class ViewerGUI(QWidget):
         if not self._save_chat():
             return
 
-    def delete_current_chat(self) -> None:
+    def delete_current_chat(self, target: Optional[Chat] = None) -> None:
+        """右键删除以菜单目标为准，删除其他剧本时保持当前舞台不变。"""
         if getattr(self, "_audio_fill", None) is not None:
             return
-        if self.current_chat is None:
+        if target is None:
+            target = self.current_chat
+        if target is None:
             return
 
-        box = QMessageBox(QMessageBox.Question, "删除确认", f"确定删除对话“{self.current_chat.name}”吗？", QMessageBox.No | QMessageBox.Yes, self)
+        box = QMessageBox(QMessageBox.Question, "删除确认", f"确定删除对话“{target.name}”吗？", QMessageBox.No | QMessageBox.Yes, self)
         box.setEscapeButton(QMessageBox.No)
         box.button(QMessageBox.Yes).setText("确定")
         box.button(QMessageBox.No).setText("取消")
@@ -1559,7 +1555,7 @@ class ViewerGUI(QWidget):
             return
 
         try:
-            self.chat_manager.chat_list.remove(self.current_chat)
+            self.chat_manager.chat_list.remove(target)
         except ValueError:
             return
 
@@ -1567,7 +1563,7 @@ class ViewerGUI(QWidget):
         if not chats:
             self.current_chat = None
             self.ensure_theater_chat_exists()
-        else:
+        elif target is self.current_chat:
             self.switch_chat(chats[0])
 
         self.refresh_chat_list()

@@ -6,7 +6,7 @@ from PyQt5.QtCore import QSize, Qt, QThreadPool, QUrl, QTimer
 from PyQt5.QtGui import QDesktopServices, QPixmap
 from PyQt5.QtMultimedia import QMediaContent, QMediaPlayer
 from PyQt5.QtWidgets import (
-    QAbstractItemView, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
+    QAbstractItemView, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame, QHBoxLayout, QLabel,
     QLineEdit, QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QSizePolicy,
     QSlider, QStackedWidget, QVBoxLayout, QWidget,
 )
@@ -19,6 +19,19 @@ from .asset_jobs import Work, annotations, scan
 from .generation import generation_style, button, label
 from .generation_progress import StatusIcon
 from .multi_char_style import editor_font
+
+
+def open_asset_library(parent, stage):
+    """从主界面或编排器管理素材，试听期间临时静音舞台 BGM。"""
+    dialog = AssetLibrary(parent)
+    muted = stage.isMuted()
+    dialog.music.player.stateChanged.connect(
+        lambda state: stage.setMuted(muted or state == QMediaPlayer.PlayingState))
+    try:
+        dialog.exec_()
+    finally:
+        stage.setMuted(muted)
+        dialog.deleteLater()
 
 
 def row(*widgets):
@@ -117,8 +130,14 @@ class AssetLibrary(QDialog):
             QListWidget::item:selected { background:#e7f0ff; border:2px solid #6695da; }
             QPushButton#primary:disabled { background:#e8eef7; color:#889eba; }
             QListWidget::item:hover { border-color:#91afe1; }
-            QPushButton#on { background:#e1f6ed; color:#217655; border:none; }
-            QPushButton#off { background:#edf0f6; color:#72839d; border:none; }
+            QPushButton#annotate, QPushButton#batchAnnotate {
+                background:#eeeaff; color:#5d40bd; border:1px solid #d6ccfb; font-weight:bold;
+            }
+            QPushButton#annotate { padding:3px 7px; }
+            QPushButton#annotate:hover, QPushButton#batchAnnotate:hover {
+                background:#e1d9ff; border-color:#aa94ec;
+            }
+            QPushButton#annotate:disabled { color:#756996; background:#f4f1fd; border-color:#e8e1fa; }
             QSlider::groove:horizontal { height:6px; background:#dce7f7; border-radius:3px; }
             QSlider::sub-page:horizontal { background:#82a8e3; border-radius:3px; }
             QSlider::handle:horizontal { background:#5484cf; width:14px; margin:-4px 0; border-radius:7px; }
@@ -136,10 +155,25 @@ class AssetLibrary(QDialog):
             self.tabs[kind] = tab
             header.addWidget(tab)
         header.addStretch()
-        self.bulk = button("批量标注", "", self.batch)
+        self.model_label = label("标注模型", "hint")
+        header.addWidget(self.model_label)
+        self.models = QComboBox()
+        self.models.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.models.setMaximumWidth(19 * p)
+        self.models.view().setMinimumWidth(22 * p)
+        self.models.setToolTip("单张和批量标注共用此模型，不影响剧本生成")
+        self.configs = model_choices(settings)
+        for key, config in self.configs.items():
+            self.models.addItem(f"{key} · {config.model.split('/')[-1]}", key)
+        if not self.configs:
+            self.models.addItem("请先配置视觉模型")
+        self.models.setCurrentIndex(max(0, self.models.findData(settings.theater_image_provider.value)))
+        self.models.activated.connect(lambda _: settings.set(settings.theater_image_provider, self.models.currentData()))
+        header.addWidget(self.models, 1)
+        self.bulk = self.annotation_button("批量标注", self.batch, bulk=True)
         self.bulk.setToolTip("按住 Ctrl 或 Shift 选择多张图片，仅补齐未标注项")
         header.addWidget(self.bulk)
-        self.add_files = button("添加素材", "primary", self.import_files, icon=FluentIcon.ADD, pixels=p)
+        self.add_files = button("手动添加素材", "primary", self.import_files, icon=FluentIcon.ADD, pixels=p)
         header.addWidget(self.add_files)
         main.addLayout(header)
         body = QHBoxLayout()
@@ -152,7 +186,7 @@ class AssetLibrary(QDialog):
         self.search = QLineEdit()
         self.search.setPlaceholderText("搜索名称、文件名或描述")
         self.filter = QComboBox()
-        self.filter.addItems(["全部状态", "已标注", "未标注", "已启用", "已停用"])
+        self.filter.addItems(["全部状态", "已标注", "未标注", "AI 可选", "仅手动"])
         self.sort = QComboBox()
         self.sort.addItems(["名称升序", "名称降序", "文件名"])
         browse.addLayout(row(self.search, self.filter, self.sort))
@@ -187,6 +221,10 @@ class AssetLibrary(QDialog):
         self.resize(min(p * 76, int(area.width() * .95)), min(p * 46, int(area.height() * .92)))
         self.reload()
 
+    def annotation_button(self, title, callback, *, bulk=False):
+        """让图片卡片、详情和批量操作共用标注强调色。"""
+        return button(title, "batchAnnotate" if bulk else "annotate", callback)
+
     def build_details(self):
         """预览与编辑共用相同的元数据控件，仅对图片展示视觉模型入口。"""
         p = self.p
@@ -194,9 +232,12 @@ class AssetLibrary(QDialog):
         layout.setContentsMargins(p, p, p, p)
         self.filename = label("")
         self.filename.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Preferred)
-        self.state = button("", "off", self.toggle)
-        self.state.setFixedWidth(4 * p)
-        layout.addLayout(row(self.filename, self.state))
+        self.state = QCheckBox("允许 AI 选用")
+        self.state.setCursor(Qt.PointingHandCursor)
+        self.state.clicked.connect(lambda: self.toggle())
+        title_row = row(self.filename, self.state)
+        title_row.setStretch(0, 1)
+        layout.addLayout(title_row)
         self.preview = QStackedWidget()
         self.picture = label("")
         self.picture.setAlignment(Qt.AlignCenter)
@@ -213,27 +254,19 @@ class AssetLibrary(QDialog):
         self.title.setPlaceholderText("未填写时显示文件名")
         layout.addWidget(label("素材名称"))
         layout.addWidget(self.title)
-        self.ai = button("AI 标注", "link", self.annotate)
+        self.ai = self.annotation_button("AI 标注", self.annotate)
+        self.ai.setStyleSheet("QPushButton#annotate {padding: 5px 12px;}")
         self.spinner = StatusIcon(p)
         layout.addLayout(row(label("素材描述"), None, self.spinner, self.ai))
         self.description = QPlainTextEdit()
         self.description.setPlaceholderText("自由描述素材内容或适合的剧情…")
         self.description.setMinimumHeight(p * 4)
         layout.addWidget(self.description, 2)
-        self.models = QComboBox()
-        self.models.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
-        self.models.setToolTip("图片标注模型，独立于剧本生成设置")
-        self.configs = model_choices(settings)
-        for key, config in self.configs.items():
-            self.models.addItem(f"{key} · {config.model.split('/')[-1]}", key)
-        if not self.configs:
-            self.models.addItem("请先配置视觉模型")
-        self.models.setCurrentIndex(max(0, self.models.findData(settings.theater_image_provider.value)))
-        self.models.activated.connect(lambda _: settings.set(settings.theater_image_provider, self.models.currentData()))
+        self.usage_hint = label("", "hint")
+        self.usage_hint.setWordWrap(True)
         self.save = button("保存修改", "primary", self.save_current)
         self.save.setFixedWidth(7 * p)
-        self.models.view().setMinimumWidth(22 * p)
-        layout.addLayout(row(self.models, self.save))
+        layout.addLayout(row(self.usage_hint, self.save))
         self.title.textChanged.connect(self.edit)
         self.description.textChanged.connect(self.edit)
 
@@ -277,6 +310,7 @@ class AssetLibrary(QDialog):
         self.list.setWrapping(images)
         self.list.setSelectionMode(QAbstractItemView.ExtendedSelection if images else QAbstractItemView.SingleSelection)
         self.bulk.setVisible(images)
+        self.model_label.setVisible(images)
         self.models.setVisible(images)
         self.preview.setCurrentIndex(0 if images else 1)
         self.rebuild()
@@ -298,7 +332,7 @@ class AssetLibrary(QDialog):
             if query not in f"{title} {key[1]} {description}".casefold():
                 continue
             marked = bool(description.strip())
-            if (True, marked, not marked, enabled(entry), not enabled(entry))[index]:
+            if (True, marked, not marked, enabled(entry) and not error, not enabled(entry) and not error)[index]:
                 rows.append((key, title))
         rows.sort(key=lambda pair: (pair[0][1] if self.sort.currentIndex() == 2 else pair[1]).casefold(),
                   reverse=self.sort.currentIndex() == 1)
@@ -353,8 +387,8 @@ class AssetLibrary(QDialog):
         name = label(self.fontMetrics().elidedText(title, elide, 11 * p if images else 16 * p))
         name.setAttribute(Qt.WA_TransparentForMouseEvents)
         widget.setToolTip(f"{title}\n{key[1]}\n{error or info}")
-        status = button("", "off", partial(self.toggle, key))
-        mark = button("AI 标注", "link", partial(self.annotate, key))
+        status = button("", "", partial(self.toggle, key))
+        mark = self.annotation_button("AI 标注", partial(self.annotate, key))
         spinner = StatusIcon(p)
         tag = label("", "hint")
         if images:
@@ -381,15 +415,22 @@ class AssetLibrary(QDialog):
             buttons.append(self.cards[key])
         if key == self.current:
             buttons.append((self.state, self.ai, self.spinner, None))
+            self.usage_hint.setText("素材不可用" if error else
+                                    "AI 编排时可选用此素材" if active else
+                                    "仅可手动选用，AI 不会自动选用" if marked else
+                                    "填写描述并保存后，AI 在写剧本时即可按需选用")
         for state, ai, spinner, tag in buttons:
-            state.setText("启用" if active else "停用")
             state.setEnabled(marked and not error)
-            state.setToolTip(error or ("点击切换 AI 选用状态" if marked else "填写素材描述后即可启用"))
-            state.setStyleSheet("background:#def5eb;color:#237757;border:none;padding:3px 8px;border-radius:10px"
-                                if active else "background:#edf0f6;color:#7686a1;border:none;padding:3px 8px;border-radius:10px")
-            if tag is not None:
+            state.setToolTip(error or ("点击改为仅手动选用" if active else "点击允许 AI 自动选用" if marked
+                                       else "填写描述并保存后，AI 在写剧本时即可按需选用"))
+            if tag is None:
+                state.setChecked(active and not error)
+            else:
+                state.setText("不可用" if error else "AI 编剧可选" if active else "AI 编剧不可选")
+                state.setStyleSheet("background:#def5eb;color:#237757;border:none;padding:3px 8px;border-radius:10px"
+                                    if active and not error else "background:#edf0f6;color:#657895;border:none;padding:3px 8px;border-radius:10px")
                 tag.setText("已标注" if marked else "未标注")
-                tag.setVisible(marked or bool(error) or key[0] == "bgm")
+                tag.setVisible(bool(error) or key[0] == "bgm" or (marked and not pending and not failure))
             show_ai = key[0] == "backgrounds" and not error and (tag is None or not marked or pending or failure)
             ai.setVisible(bool(show_ai))
             ai.setEnabled(not pending)
@@ -413,8 +454,9 @@ class AssetLibrary(QDialog):
         self.info.clear()
         self.loading = False
         if not item:
+            self.usage_hint.clear()
             self.ai.hide()
-            self.state.setText("")
+            self.state.setChecked(False)
             self.spinner.hide()
             self.spinner.set_status("pending")
             return
