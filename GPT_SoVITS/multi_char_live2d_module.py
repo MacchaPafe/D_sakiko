@@ -25,7 +25,7 @@ from log import get_logger
 from ui_qt.app_icon import set_pygame_window_icon
 from live2d_support.layout import (
     Live2DLayout,
-    format_live2d_layout_status,
+    default_live2d_layout,
     get_live2d_layout,
     reset_live2d_layout,
     save_live2d_layout,
@@ -773,6 +773,11 @@ class Live2DModule:
 
         return normalized
 
+    def _slot_offset(self, slot: int, layout: Live2DLayout) -> tuple[float, float]:
+        """横向偏移以左席为基准，两侧正值都向舞台中央靠近。"""
+        x, y = self.model_pos_offset[slot]
+        return x + (layout.offset_x if slot == 0 else -layout.offset_x), y + layout.offset_y
+
     def _apply_model_common_setup(
             self,
             model: Live2DModelAdapter,
@@ -790,8 +795,7 @@ class Live2DModule:
                 offset_x=0.0,
                 offset_y=0.0,
             )
-            slot_offset_x, slot_offset_y = self.model_pos_offset[slot]
-            model.SetOffset(slot_offset_x + applied_layout.offset_x, slot_offset_y + applied_layout.offset_y)
+            model.SetOffset(*self._slot_offset(slot, applied_layout))
             model.SetScale(applied_layout.scale)
 
     def _draw_layout_edit_selection_mask(self, selected_slot: int) -> None:
@@ -1057,15 +1061,22 @@ class Live2DModule:
             return ((width - viewport_width) // 2, (height - viewport_height) // 2,
                     viewport_width, viewport_height)
 
-        def slot_from_mouse_x(mouse_x: int) -> int:
-            """根据鼠标横坐标判断正在编辑的小剧场槽位。"""
+        def slot_from_mouse_x(mouse_x=None) -> int:
+            """单人居中时窗口两侧均选中唯一在场的角色。"""
+            visible = stage.state["visible_characters"]
+            if len(visible) == 1:
+                return next((i for i, slot in enumerate(self.active_slots)
+                             if slot["character_name"] == visible[0]), -1)
+            if mouse_x is None:
+                return layout_selected_slot
             return 0 if mouse_x < pygame.display.get_window_size()[0] / 2 else 1
 
         def apply_slot_layout(slot: int) -> None:
             """将指定槽位当前布局应用到对应模型。"""
             model = model_group[slot]
             if model is not None:
-                self._apply_model_common_setup(model, win_w_and_h, slot, model_layouts[slot])
+                model.SetScale(model_layouts[slot].scale)
+                stage.actors = stage.actor_targets(stage.state)
 
         def refresh_model_notice() -> None:
             """根据实际加载结果刷新槽位错误提示。"""
@@ -1207,10 +1218,10 @@ class Live2DModule:
             """刷新小剧场布局编辑模式下的提示文本。"""
             slot_data = self.active_slots[layout_selected_slot]
             character_name = str(slot_data.get("character_name", f"slot{layout_selected_slot}"))
-            overlay.set_text(
-                character_name,
-                "布局编辑中：左键拖动，滚轮缩放，R重置，Esc/Q保存并退出"
-            )
+            solo = len(stage.state["visible_characters"]) == 1
+            drag = "单人居中，左键上下拖动" if solo else "左键拖动"
+            reset = "R重置高度和缩放" if solo else "R重置"
+            overlay.set_text(character_name, f"布局编辑中：{drag}，滚轮缩放，{reset}，Esc/Q保存并退出")
 
         def show_hidden_slot_overlay(slot: int) -> None:
             """提示用户当前槽位为何无法编辑模型布局。"""
@@ -1236,7 +1247,15 @@ class Live2DModule:
         def enter_layout_edit_mode(selected_slot: int) -> None:
             """进入小剧场 Live2D 布局编辑模式。"""
             nonlocal layout_editing, layout_dragging, layout_selected_slot, layout_last_mouse_pos, layout_dialogue
-            if not playback.idle:
+            if stage.busy or expression_preview.session_id:
+                return
+            if performance.preview:
+                # 编排器持有播放预约，暂停定位后 playing 也可能仍为真。
+                if (performance.playing and not performance.paused) or playback.blocks:
+                    return
+            elif not playback.idle:
+                return
+            if selected_slot < 0 or not stage.visible(self.active_slots[selected_slot]["character_name"]):
                 return
             if model_group[selected_slot] is None:
                 show_hidden_slot_overlay(selected_slot)
@@ -1272,18 +1291,21 @@ class Live2DModule:
             selected_model = model_group[layout_selected_slot]
             if not isinstance(model_path, str) or selected_model is None:
                 return
-            try:
-                reset_live2d_layout(model_path, "theater", "desktop")
-            except Exception:
-                logger.exception("重置小剧场 Live2D 布局配置失败")
-            model_layouts[layout_selected_slot] = get_live2d_layout(
-                model_path,
-                selected_model.version,
-                "theater",
-                "desktop",
-            )
+            if len(stage.state["visible_characters"]) == 1:
+                # 单人只重置当前可调的两项，不覆盖该模型在双人场景中的横向偏移。
+                default = default_live2d_layout(selected_model.version, "theater")
+                x = model_layouts[layout_selected_slot].offset_x
+                model_layouts[layout_selected_slot] = Live2DLayout(default.scale, x, default.offset_y)
+                layout_dirty_slots.add(layout_selected_slot)
+            else:
+                try:
+                    reset_live2d_layout(model_path, "theater", "desktop")
+                except Exception:
+                    logger.exception("重置小剧场 Live2D 布局配置失败")
+                model_layouts[layout_selected_slot] = get_live2d_layout(
+                    model_path, selected_model.version, "theater", "desktop")
+                layout_dirty_slots.discard(layout_selected_slot)
             apply_slot_layout(layout_selected_slot)
-            layout_dirty_slots.discard(layout_selected_slot)
             show_layout_edit_overlay()
 
         from live2d_support.multi_char_performance import MultiCharPerformance
@@ -1303,10 +1325,8 @@ class Live2DModule:
         def stage_offsets():
             """读取双人原始布局，独立于上下场的临时居中和位移动画。"""
             return {
-                value["character_name"]: (
-                    self.model_pos_offset[index][0] + model_layouts[index].offset_x,
-                    self.model_pos_offset[index][1] + model_layouts[index].offset_y,
-                ) for index, value in enumerate(self.active_slots)
+                value["character_name"]: self._slot_offset(index, model_layouts[index])
+                for index, value in enumerate(self.active_slots)
             }
 
         def report_scene_error(message):
@@ -1325,15 +1345,12 @@ class Live2DModule:
         performance.visible = stage.visible
 
         def draw_stage_actors():
-            """使用临时站位绘制可见模型，布局编辑时继续使用用户原始站位。"""
+            """编辑和播放共用舞台站位及显隐，单人始终居中。"""
             for index, model in enumerate(model_group):
                 if model is None:
                     continue
                 name = self.active_slots[index]["character_name"]
                 opacity, x, y = stage.actors.get(name, (0.0, 0.0, 0.0))
-                if layout_editing:
-                    x, y = stage_offsets()[name]
-                    opacity = 1.0
                 model.SetOffset(x, y)
                 actor_compositor.draw(model, opacity)
 
@@ -1464,20 +1481,25 @@ class Live2DModule:
                     message_type == "set_active_slots"
                     and not bool(x.get("preserve_playback", False))
                 )
+                if layout_editing and message_type == "set_active_slots":
+                    exit_layout_edit_mode()
                 if should_stop_current_playlist:
                     playback.stop()
 
                 try:
                     # 统一按 type 分发，避免旧字符串协议带来的解析歧义
                     if message_type == "multi_char_playback":
+                        if (layout_editing and x.get("action") in ("single", "auto_from", "reserve_editor", "block")
+                                and playback.matches(x.get("session"), x.get("revision"))):
+                            exit_layout_edit_mode()
                         if x.get("action") == "load" and playback.accepts_load(x):
+                            if layout_editing:
+                                exit_layout_edit_mode()
                             if performance.preview:
                                 performance.command({"action": "exit", "session": performance.session})
                                 stage.exit_editor()
                                 transition_preview = False
                             expression_preview.close()
-                            if layout_editing:
-                                exit_layout_edit_mode()
                             # 装载和模型目标按同一消息原子处理，旧版本不会换模型。
                             slots_payload = x.get("slots_payload")
                             if isinstance(slots_payload, dict):
@@ -1495,6 +1517,10 @@ class Live2DModule:
                                 x.get("script_session"), x.get("script_revision"))):
                             continue
                         valid_session = performance.preview and x.get("session") == performance.session
+                        # 切句会重新 enter。必须在恢复快照、换人或重绑模型之前保存旧槽位。
+                        if layout_editing and (action == "enter" or (valid_session and action in (
+                                "play", "seek", "resume", "resource", "scene", "transition", "swap", "stop", "exit"))):
+                            exit_layout_edit_mode()
                         if action == "enter":
                             # 编排器原位切句会重建预览 session，既有预约继续覆盖整个会话。
                             if (playback.active or playback.auto or playback.blocks or layout_editing
@@ -1549,6 +1575,8 @@ class Live2DModule:
                                 "geometry": list(stage_window.position) + list(stage_window.size),
                             })
                     elif message_type == "expression_editor":
+                        if layout_editing and x.get("action") == "begin":
+                            exit_layout_edit_mode()
                         if x.get("action") == "begin" and not performance.preview and not playback.idle:
                             tell_qt_this_turn_finish_queue.put({
                                 "type": "expression_editor", "session_id": x.get("session_id"),
@@ -1563,6 +1591,8 @@ class Live2DModule:
                             playback.cancel_hint()
                     elif message_type == "set_script_role_model":
                         if playback.matches(x["session"], x["revision"]):
+                            if layout_editing:
+                                exit_layout_edit_mode()
                             performance.resources.clear()
                             stage.update_extra_model(playback.messages, x["role"], x["model_json_path"])
                     elif message_type == "set_active_slots":
@@ -1571,8 +1601,6 @@ class Live2DModule:
                         if performance.preview:
                             performance.command({"action": "stop", "session": performance.session})
                         stage.cancel()
-                        if layout_editing:
-                            exit_layout_edit_mode()
                         if not refresh_script_models(x):
                             apply_slots_payload(x)
                     elif message_type == "mask_action":
@@ -1602,7 +1630,7 @@ class Live2DModule:
                         if layout_editing:
                             exit_layout_edit_mode()
                         else:
-                            enter_layout_edit_mode(layout_selected_slot)
+                            enter_layout_edit_mode(slot_from_mouse_x())
                     else:
                         logger.warning("忽略未知消息类型：%s", message_type)
                 except Exception:
@@ -1658,6 +1686,8 @@ class Live2DModule:
                             enter_layout_edit_mode(slot_from_mouse_x(event.pos[0]))
                     elif layout_editing and event.button == 1:
                         clicked_slot = slot_from_mouse_x(event.pos[0])
+                        if clicked_slot < 0:
+                            continue
                         if model_group[clicked_slot] is None:
                             show_hidden_slot_overlay(clicked_slot)
                             continue
@@ -1682,8 +1712,13 @@ class Live2DModule:
                         last_x, last_y = layout_last_mouse_pos
                         current_x, current_y = event.pos
                         _, _, viewport_width, viewport_height = stage_viewport()
+                        dx = current_x - last_x
+                        if len(stage.state["visible_characters"]) == 1:
+                            dx = 0
+                        elif layout_selected_slot == 1:
+                            dx = -dx
                         model_layouts[layout_selected_slot] = model_layouts[layout_selected_slot].moved_by_pixels(
-                            current_x - last_x,
+                            dx,
                             current_y - last_y,
                             viewport_width,
                             viewport_height,
@@ -1796,7 +1831,8 @@ class Live2DModule:
                 mouth_restore[0].set_parameter_value("mouth_open_y", mouth_restore[1])
             if layout_editing:
                 show_layout_edit_overlay()
-                self._draw_layout_edit_selection_mask(layout_selected_slot)
+                if len(stage.state["visible_characters"]) == 2:
+                    self._draw_layout_edit_selection_mask(layout_selected_slot)
             overlay.update()
             if not (stage.timing and stage.timing.capsule_hold_ms):
                 model_notice_overlay.draw()

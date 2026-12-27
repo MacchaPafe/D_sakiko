@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from live2d_support.layout import Live2DLayout
+from live2d_support.layout import Live2DLayout, default_live2d_layout
 
 
 @pytest.fixture(scope="module")
@@ -20,8 +20,9 @@ def stage_code():
     player = next(node for node in ast.walk(tree)
                   if isinstance(node, ast.FunctionDef) and node.name == "play_live2d")
     functions = [node for node in player.body if isinstance(node, ast.FunctionDef)
-                 and node.name in ("stage_viewport", "slot_from_mouse_x")]
-    assert len(functions) == 2
+                 and node.name in ("stage_viewport", "slot_from_mouse_x", "reset_selected_layout")]
+    functions.append(next(node for node in ast.walk(tree)
+                          if isinstance(node, ast.FunctionDef) and node.name == "_slot_offset"))
     set_mode = next(node for node in player.body if isinstance(node, ast.Expr)
                     and isinstance(node.value, ast.Call)
                     and isinstance(node.value.func, ast.Attribute)
@@ -44,7 +45,9 @@ def stage(stage_code):
     display = SimpleNamespace(get_window_size=Mock(return_value=(1064, 800)), set_mode=Mock())
     pygame = SimpleNamespace(display=display, RESIZABLE=16, MOUSEMOTION=1, MOUSEWHEEL=2)
     context = dict(pygame=pygame, display=(1064, 800), DOUBLEBUF=2, OPENGL=4,
-                   glViewport=Mock())
+                   stage=SimpleNamespace(state={"visible_characters": ["A", "B"]}),
+                   self=SimpleNamespace(active_slots=[{"character_name": "A"}, {"character_name": "B"}]),
+                   Live2DLayout=Live2DLayout, glViewport=Mock())
     exec(stage_code.functions, context)
     return SimpleNamespace(context=context, display=display, code=stage_code)
 
@@ -71,6 +74,29 @@ def test_draw_uses_centered_aspect_preserving_viewport_after_resize(stage, windo
     assert abs(window[0] - width - 2 * x) <= 1
     assert abs(window[1] - height - 2 * y) <= 1
     assert abs(width - height * 1.33) <= 1
+
+
+def test_swap_mirrors_horizontal_offset_only(stage):
+    owner = SimpleNamespace(model_pos_offset=[(-0.4, 0), (0.4, 0)])
+    layout = Live2DLayout(2.1, 0.1, -0.67)
+    offset = stage.context["_slot_offset"]
+    assert offset(owner, 0, layout) == pytest.approx((-0.3, -0.67))
+    assert offset(owner, 1, layout) == pytest.approx((0.3, -0.67))
+
+
+def test_solo_reset_keeps_duet_offset_and_hidden_model(stage):
+    context = stage.context
+    context["stage"].state["visible_characters"] = ["B"]
+    context["self"].active_slots[1]["model_json_path"] = "B.model3.json"
+    hidden = Live2DLayout(1.3, -0.25, 0.2)
+    context.update(layout_selected_slot=1, layout_dirty_slots=set(),
+                   model_group=[None, SimpleNamespace(version="v3")],
+                   model_layouts=[hidden, Live2DLayout(2.1, 0.12, -0.67)],
+                   default_live2d_layout=default_live2d_layout,
+                   apply_slot_layout=Mock(), show_layout_edit_overlay=Mock())
+    context["reset_selected_layout"]()
+    assert context["model_layouts"] == [hidden, Live2DLayout(2.0, 0.12, -0.77)]
+    assert context["layout_dirty_slots"] == {1}
 
 
 def test_slot_selection_tracks_current_width_across_resizes(stage):
@@ -102,12 +128,30 @@ def test_drag_uses_rendered_pixel_size_including_letterbox(stage, window, delta,
     )
     exec(stage.code.drag, context)
     actual = context["model_layouts"][1]
-    assert (actual.offset_x, actual.offset_y) == pytest.approx(expected)
+    # 右席向右拖动时保存负值，绘制时再镜像到屏幕右侧。
+    assert (-actual.offset_x, actual.offset_y) == pytest.approx(expected)
     assert actual.scale == 1.0
     assert context["model_layouts"][0] == Live2DLayout(1.0, 0, 0)
     context["apply_slot_layout"].assert_called_once_with(1)
     assert context["layout_dirty_slots"] == {1}
     assert context["layout_last_mouse_pos"] == context["event"].pos
+
+
+@pytest.mark.parametrize("slot,name", [(0, "A"), (1, "B")])
+def test_solo_drag_preserves_duet_offset_and_ignores_hidden_actor(stage, slot, name):
+    context = stage.context
+    context["stage"].state["visible_characters"] = [name]
+    assert context["slot_from_mouse_x"](10) == context["slot_from_mouse_x"](900) == slot
+    context.update(
+        event=SimpleNamespace(type=1, pos=(233, 200)),
+        layout_editing=True, layout_dragging=True, layout_last_mouse_pos=(100, 100),
+        layout_selected_slot=slot, layout_dirty_slots=set(),
+        model_layouts=[Live2DLayout(1.2, 0.15, 0), Live2DLayout(1.2, 0.15, 0)],
+        apply_slot_layout=Mock(), show_layout_edit_overlay=Mock(),
+    )
+    exec(stage.code.drag, context)
+    assert context["model_layouts"][slot] == Live2DLayout(1.2, 0.15, -0.25)
+    assert context["layout_dirty_slots"] == {slot}
 
 
 def test_drag_reads_new_size_for_each_event_without_a_new_editor_session(stage):

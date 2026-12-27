@@ -340,6 +340,14 @@ def test_cancel_clears_black_and_new_target_is_applied_without_old_transition(st
     assert stage.black == 0
 
 
+def test_editor_restores_cast_with_latest_layout(stage):
+    stage.enter_editor()
+    stage.show(target(stage, ["B"], "night.png"))
+    stage.offsets()["B"] = (0.3, -0.4)
+    stage.exit_editor()
+    assert stage.actors == {"A": (1.0, -0.6, 0.1), "B": (1.0, 0.3, -0.4)}
+
+
 def test_editor_restores_actual_stage_and_retains_snapshot_across_sentence_changes(stage):
     """编辑起点用程序默认背景，退出恢复进入前的舞台且切句不能重写快照。"""
     stage.show(target(stage, ["A"], "night.png"))

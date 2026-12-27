@@ -242,7 +242,7 @@ class MultiCharStage:
     def enter_editor(self):
         """首次进入保存实际舞台，切句重新建立预览会话时不覆盖快照。"""
         if self.saved is None:
-            self.saved = (deepcopy(self.state), dict(self.actors), self.base_background)
+            self.saved = (deepcopy(self.state), self.base_background)
             self.base_background = self.backgrounds.default_name
         self.cancel()
 
@@ -250,9 +250,11 @@ class MultiCharStage:
         """退出恢复原舞台，不撤回消息里已保存的场景配置。"""
         self.cancel()
         if self.saved is not None:
-            self.state, self.actors, self.base_background = self.saved
+            self.state, self.base_background = self.saved
             if self.bind_cast is not None and self.state.get("slots") is not None:
                 self.bind_cast(self.state["slots"])
+            # 阵容和背景恢复到编排前，模型布局沿用编排期间的最新调整。
+            self.actors = self.actor_targets(self.state)
             self.backgrounds.show(self.state["background"])
             self.saved = None
         self.prune_backgrounds()
