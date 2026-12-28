@@ -20,7 +20,7 @@ def stage_code():
     player = next(node for node in ast.walk(tree)
                   if isinstance(node, ast.FunctionDef) and node.name == "play_live2d")
     functions = [node for node in player.body if isinstance(node, ast.FunctionDef)
-                 and node.name in ("stage_viewport", "slot_from_mouse_x", "reset_selected_layout")]
+                 and node.name in ("stage_viewport", "on_stage", "slot_from_mouse_x", "reset_selected_layout")]
     functions.append(next(node for node in ast.walk(tree)
                           if isinstance(node, ast.FunctionDef) and node.name == "_slot_offset"))
     set_mode = next(node for node in player.body if isinstance(node, ast.Expr)
@@ -99,6 +99,16 @@ def test_solo_reset_keeps_duet_offset_and_hidden_model(stage):
     assert context["layout_dirty_slots"] == {1}
 
 
+def test_black_bars_exclude_only_pixels_outside_rendered_stage(stage):
+    on_stage = stage.context["on_stage"]
+    stage.display.get_window_size.return_value = (1400, 800)
+    assert not on_stage((167, 0)) and not on_stage((1232, 799))
+    assert on_stage((168, 0)) and on_stage((1231, 799))
+    stage.display.get_window_size.return_value = (1064, 901)
+    assert not on_stage((0, 50)) and not on_stage((0, 851))
+    assert on_stage((0, 51)) and on_stage((0, 850))
+
+
 def test_slot_selection_tracks_current_width_across_resizes(stage):
     select = stage.context["slot_from_mouse_x"]
     assert select(350) == 0
@@ -119,9 +129,10 @@ def test_slot_selection_tracks_current_width_across_resizes(stage):
 def test_drag_uses_rendered_pixel_size_including_letterbox(stage, window, delta, expected):
     stage.display.get_window_size.return_value = window
     context = stage.context
+    start_y = window[1] // 2
     context.update(
-        event=SimpleNamespace(type=1, pos=(200 + delta[0], 200 + delta[1])),
-        layout_editing=True, layout_dragging=True, layout_last_mouse_pos=(200, 200),
+        event=SimpleNamespace(type=1, pos=(200 + delta[0], start_y + delta[1])),
+        layout_editing=True, layout_dragging=True, layout_last_mouse_pos=(200, start_y),
         layout_selected_slot=1, layout_dirty_slots=set(),
         model_layouts=[Live2DLayout(1.0, 0, 0), Live2DLayout(1.0, 0, 0)],
         apply_slot_layout=Mock(), show_layout_edit_overlay=Mock(),

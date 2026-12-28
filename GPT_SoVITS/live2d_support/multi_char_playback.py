@@ -7,7 +7,7 @@ import time
 from live2d_support.multi_char_scene import resolve_bgm
 
 
-PLAYBACK_HELP_TEXT = "按空格键自动播放，鼠标单击播放本句"
+PLAYBACK_HELP_TEXT = "空格自动播放，单击播放本句，F11 切换全屏，Esc 退出全屏"
 
 
 class MultiCharPlayback:

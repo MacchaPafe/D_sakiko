@@ -1106,6 +1106,11 @@ class ViewerGUI(QWidget):
         self.btn_assets = create_tool_btn("小剧场素材库", lambda: open_asset_library(self, self.bgm_player))
         self.btn_assets.setAccessibleName("素材库")
         self.btn_assets.setIcon(multi_char_icon("folder"))
+        self.stage_pid = None
+        self.btn_fullscreen = create_tool_btn(
+            "切换 Live2D 舞台全屏（F11，Esc 退出）\n编排期间不可用", self.toggle_stage_fullscreen)
+        self.btn_fullscreen.setAccessibleName("切换舞台全屏")
+        self.btn_fullscreen.setIcon(multi_char_icon("fullscreen"))
         self.btn_settings = create_tool_btn( "设置", self.open_settings_dialog)
         self.btn_settings.setIcon(QIcon('./icons/setting.png'))
         self.btn_toggle_chat_panel = create_tool_btn("收起对话列表", self.toggle_chat_manage_panel)
@@ -1123,13 +1128,14 @@ class ViewerGUI(QWidget):
         self.top_layout.addWidget(self.btn_assets)
         self.top_layout.addWidget(self.play_bgm_btn)
         self.top_layout.addStretch()
+        self.top_layout.addWidget(self.btn_fullscreen)
         self.top_layout.addWidget(self.btn_toggle_chat_panel)
 
         # === 3. 底部大按钮 (Generate Button) ===
-        self.edit_script_btn = QPushButton("进入剧本编排")
-        #set_button_icon(self.edit_script_btn, "clapperboard", self)
+        self.edit_script_btn = QPushButton("导演模式")
+        self.edit_script_btn.setToolTip("从当前高亮台词进入演出编排")
         self.edit_script_btn.setCursor(Qt.PointingHandCursor)
-        self.edit_script_btn.clicked.connect(lambda: self.open_performance_editor(0))
+        self.edit_script_btn.clicked.connect(lambda: self.open_performance_editor())
 
         self.fill_audio_btn = QPushButton("补全未合成的音频")
         self.fill_audio_btn.clicked.connect(self.fill_missing_audio)
@@ -1215,6 +1221,7 @@ class ViewerGUI(QWidget):
         self.display_text_thread = DisplayTalkText(self.tell_qt_this_turn_finish_queue)
         self.display_text_thread.talk_text_signal.connect(self.display_this_turn_text)
         self.display_text_thread.stage_closed.connect(self.on_stage_closed)
+        self.display_text_thread.stage_closed.connect(lambda: self.btn_fullscreen.setEnabled(False))
         self.display_text_thread.start()
         self.mes_thread=CommunicateThreadMessages(self.message_queue)
         self.mes_thread.message_signal.connect(self.handle_messages)
@@ -1281,6 +1288,16 @@ class ViewerGUI(QWidget):
             self.btn_toggle_chat_panel.setToolTip("收起对话列表")
         else:
             self.btn_toggle_chat_panel.setToolTip("展开对话列表")
+
+    def toggle_stage_fullscreen(self) -> None:
+        """由舞台进程切换全屏，避免按钮和 F11 分别维护窗口状态。"""
+        if self.performance_editor is not None or not self._playback_stage_available:
+            return
+        if sys.platform == "win32" and self.stage_pid:
+            # 按钮点击发生在 Qt 进程，将前台激活权限交给对应的 SDL 子进程。
+            import ctypes
+            ctypes.windll.user32.AllowSetForegroundWindow(self.stage_pid)
+        self.to_live2d_change_character_queue.put({"type": "toggle_stage_fullscreen"})
 
     def toggle_chat_manage_panel(self) -> None:
         """切换右侧对话列表面板的显示状态。"""
@@ -2577,12 +2594,18 @@ class ViewerGUI(QWidget):
         if self.performance_editor is not None:
             self.performance_editor.stage_closed()
 
-    def open_performance_editor(self, index: int) -> None:
-        """先由舞台确认空闲并占用输入，再创建编排窗口。"""
+    def open_performance_editor(self, index: int | None = None) -> None:
+        """导演模式从当前高亮句进入，右键菜单保留指定句。舞台确认空闲后再开窗。"""
         if self.performance_editor is not None:
             self.performance_editor.resource_window.raise_()
             return
-        if self.current_chat is None or not 0 <= index < len(self.current_chat.message_list):
+        if self.current_chat is None:
+            return
+        if index is None:
+            # 已播完一句时，待播指针已指向下一句，界面高亮仍在刚播放的这一句。
+            current = self._playback_highlight.index
+            index = current if current is not None and 0 <= current < len(self.current_chat.message_list) else 0
+        if not 0 <= index < len(self.current_chat.message_list):
             return
         if not self.playback_available():
             QMessageBox.information(self, "演出编排", "请等待生成、合成或当前播放结束后再进入编排。")
@@ -3092,6 +3115,7 @@ if __name__ == "__main__":
                 int(screen_h_mid - 0.35 * QDesktopWidget().screenGeometry().height()))  # 因为窗口高度设置的是0.7倍桌面宽
 
     live2d_process.start()
+    window.stage_pid = live2d_process.pid
     stage_monitor = QTimer(window)
 
     def check_stage_process():

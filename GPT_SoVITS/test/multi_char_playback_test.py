@@ -396,6 +396,29 @@ def host_command_code():
     return compile(ast.fix_missing_locations(ast.Module(body=[loop], type_ignores=[])), str(source), "exec")
 
 
+def test_toolbar_fullscreen_focus_and_preview_guard(player):
+    from live2d_support.multi_char_window import StageWindowMode
+    window = Mock()
+    mode = StageWindowMode(window, None)
+    preview = SimpleNamespace(preview=False)
+    context = dict(message_type="toggle_stage_fullscreen", window_mode=mode,
+                   performance=preview, layout_dragging=False, playback=player.controller)
+    code = host_command_code()
+    exec(code, context)
+    window.set_fullscreen.assert_called_once_with(desktop=True)
+    window.focus.assert_called_once_with()
+    mode.leave()  # Esc 恢复窗口后，按钮仍以舞台实际状态为准。
+    preview.preview = True
+    exec(code, context)
+    assert not mode.fullscreen
+    preview.preview = False
+    exec(code, context)
+    assert mode.fullscreen
+    exec(code, context)
+    assert not mode.fullscreen
+    assert window.focus.call_count == 3
+
+
 def test_model_setup_failure_ack_uses_new_load_identity_and_runtime_can_retry(player):
     load(player, [line("旧")])
     player.controller.click()
@@ -444,16 +467,19 @@ def event_handler():
     return compile(ast.Module(body=[loop], type_ignores=[]), str(source), "exec")
 
 
-def test_pygame_space_repeat_focus_and_layout_do_not_cross_input_boundaries(player):
+@pytest.fixture
+def stage_input(player):
     load(player, [line("甲"), line("乙")])
     constants = dict(QUIT=1, WINDOWFOCUSLOST=2, KEYUP=3, KEYDOWN=4, K_SPACE=5,
                      MOUSEBUTTONDOWN=6, MOUSEBUTTONUP=7, MOUSEMOTION=8, MOUSEWHEEL=9,
-                     K_ESCAPE=10, K_q=11, K_r=12)
+                     K_ESCAPE=10, K_q=11, K_r=12, K_F11=13)
     events = []
     focused = [True]
     pg = SimpleNamespace(**constants, event=SimpleNamespace(get=lambda: events),
                          key=SimpleNamespace(get_focused=lambda: focused[0]))
     context = dict(pygame=pg, playback=player.controller, space_held=False, layout_editing=False,
+                   held_window_keys=set(), layout_dragging=False, window_mode=Mock(fullscreen=False),
+                   on_stage=Mock(return_value=False),
                    self=SimpleNamespace(run=True), performance=SimpleNamespace(preview=False),
                    tell_qt_this_turn_finish_queue=Mock())
     player.controller.occupied = lambda: context["layout_editing"]
@@ -463,6 +489,46 @@ def test_pygame_space_repeat_focus_and_layout_do_not_cross_input_boundaries(play
         events[:] = [SimpleNamespace(type=constants[kind], **fields)]
         exec(code, context)
 
+    return pg, context, push, focused
+
+
+def test_fullscreen_keys_preserve_playback_and_respect_editor(stage_input, player):
+    from live2d_support.multi_char_window import StageWindowMode
+    pg, context, push, _ = stage_input
+    window = Mock()
+    mode = context["window_mode"] = StageWindowMode(window, None)
+    push("KEYDOWN", key=pg.K_SPACE)
+    push("KEYDOWN", key=pg.K_F11)
+    push("KEYDOWN", key=pg.K_F11)
+    push("KEYUP", key=pg.K_F11)
+    window.set_fullscreen.assert_called_once_with(desktop=True)
+    assert mode.fullscreen and player.controller.auto
+    context["layout_editing"] = True
+    context["exit_layout_edit_mode"] = lambda: context.update(layout_editing=False)
+    push("KEYDOWN", key=pg.K_ESCAPE)
+    push("KEYDOWN", key=pg.K_ESCAPE)
+    assert mode.fullscreen and not context["layout_editing"]
+    push("KEYUP", key=pg.K_ESCAPE)
+    push("KEYDOWN", key=pg.K_ESCAPE)
+    window.set_windowed.assert_called_once_with()
+    assert not mode.fullscreen and player.controller.auto
+    context["performance"].preview = True
+    push("KEYDOWN", key=pg.K_F11)
+    assert not mode.fullscreen
+
+
+def test_black_bars_ignore_playback_and_layout_clicks(stage_input, player):
+    pg, context, push, _ = stage_input
+    context["enter_layout_edit_mode"] = Mock()
+    player.controller.click = Mock()
+    for button in (1, 3):
+        push("MOUSEBUTTONDOWN", button=button, pos=(1, 100))
+    player.controller.click.assert_not_called()
+    context["enter_layout_edit_mode"].assert_not_called()
+
+
+def test_pygame_space_repeat_focus_and_layout_do_not_cross_input_boundaries(player, stage_input):
+    pg, context, push, focused = stage_input
     push("KEYDOWN", key=pg.K_SPACE)
     assert player.controller.auto
     push("KEYDOWN", key=pg.K_SPACE)

@@ -8,13 +8,7 @@ from ctypes import wintypes
 from PyQt5.QtCore import QRect, QSize, QTimer
 from PyQt5.QtWidgets import QApplication, QWidget
 
-
-class WindowPlacement(ctypes.Structure):
-    """保存 Windows 窗口正常尺寸及最大化/最小化状态。"""
-
-    _fields_ = [("length", wintypes.UINT), ("flags", wintypes.UINT),
-                ("showCmd", wintypes.UINT), ("minPosition", wintypes.POINT),
-                ("maxPosition", wintypes.POINT), ("normalPosition", wintypes.RECT)]
+from live2d_support.multi_char_window import WindowPlacement
 
 
 class MonitorInfo(ctypes.Structure):

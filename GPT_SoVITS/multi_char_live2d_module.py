@@ -39,6 +39,7 @@ from live2d_support.runtime_adapter import (
 from live2d_support.motion_semantics import motion_group_for_emotion
 from live2d_support.character_forms import theater_default_model
 from live2d_support.runtime_session import Live2DRuntimeSession
+from live2d_support.multi_char_window import StageWindowMode
 
 logger = get_logger(__name__)
 
@@ -1052,6 +1053,11 @@ class Live2DModule:
         editor_dialogue = None
         space_held = False
 
+        def clear_stage():
+            # 模型淡入淡出可能修改 GL 清屏色，留边必须保持黑色。
+            glClearColor(0, 0, 0, 1)
+            glClear(GL_COLOR_BUFFER_BIT)
+
         def stage_viewport():
             """绘制和鼠标拖动共用等比视口，窗口缩放后仍以实际画面像素定位。"""
             width, height = pygame.display.get_window_size()
@@ -1060,6 +1066,12 @@ class Live2DModule:
             viewport_height = max(1, round(display[1] * ratio))
             return ((width - viewport_width) // 2, (height - viewport_height) // 2,
                     viewport_width, viewport_height)
+
+        def on_stage(pos):
+            left, bottom, width, height = stage_viewport()
+            # OpenGL 从下方起算，奇数像素留边时上下会相差一像素。
+            top = pygame.display.get_window_size()[1] - bottom - height
+            return left <= pos[0] < left + width and top <= pos[1] < top + height
 
         def slot_from_mouse_x(mouse_x=None) -> int:
             """单人居中时窗口两侧均选中唯一在场的角色。"""
@@ -1087,7 +1099,7 @@ class Live2DModule:
 
         def present_models() -> None:
             """提交当前槽位画面，加载前让旧模型立即从窗口消失。"""
-            glClear(GL_COLOR_BUFFER_BIT)
+            clear_stage()
             glViewport(*stage_viewport())
             backgrounds.draw()
             draw_stage_actors()
@@ -1452,6 +1464,8 @@ class Live2DModule:
         )
         from pygame._sdl2.video import Window
         stage_window = Window.from_display_module()
+        window_mode = StageWindowMode(stage_window, pygame.display.get_wm_info().get("window"))
+        held_window_keys = set()
         stage_geometry = None
         refresh_model_notice()
 
@@ -1531,6 +1545,8 @@ class Live2DModule:
                                 })
                                 continue
                             if not performance.preview:
+                                # 编排器只能记录并接管普通窗口，切句时不重复恢复。
+                                window_mode.leave()
                                 stage_geometry = (stage_window.position, stage_window.size)
                                 editor_dialogue = overlay.content
                             playback.cancel_hint()
@@ -1626,6 +1642,9 @@ class Live2DModule:
                             logger.info("已切换小剧场 Live2D 渲染帧率为 %d fps", target_fps)
                         else:
                             logger.warning("忽略不支持的小剧场 Live2D 帧率：%s", fps)
+                    elif message_type == "toggle_stage_fullscreen":
+                        if not (performance.preview or layout_dragging):
+                            window_mode.toggle(focus=True)
                     elif message_type == "toggle_l2d_layout_edit":
                         if layout_editing:
                             exit_layout_edit_mode()
@@ -1660,6 +1679,25 @@ class Live2DModule:
                     break
                 elif event.type == getattr(pygame, "WINDOWFOCUSLOST", -1):
                     space_held = False
+                    held_window_keys.clear()
+                    layout_dragging = False
+                    layout_last_mouse_pos = None
+                elif event.type == pygame.KEYUP and event.key in (pygame.K_F11, pygame.K_ESCAPE):
+                    held_window_keys.discard(event.key)
+                elif event.type == pygame.KEYDOWN and event.key in (pygame.K_F11, pygame.K_ESCAPE):
+                    if event.key in held_window_keys or getattr(event, "repeat", False):
+                        continue
+                    held_window_keys.add(event.key)
+                    if event.key == pygame.K_ESCAPE and layout_editing:
+                        exit_layout_edit_mode()
+                    elif not (performance.preview or layout_dragging):
+                        try:
+                            if event.key == pygame.K_F11:
+                                window_mode.toggle()
+                            else:
+                                window_mode.leave()
+                        except Exception:
+                            logger.exception("小剧场全屏切换失败")
                 elif event.type == pygame.KEYUP and event.key == pygame.K_SPACE:
                     space_held = False
                 elif event.type == pygame.KEYDOWN and event.key == pygame.K_SPACE:
@@ -1674,11 +1712,13 @@ class Live2DModule:
                         else:
                             playback.toggle_auto()
                 elif event.type == pygame.KEYDOWN and layout_editing:
-                    if event.key in (pygame.K_ESCAPE, pygame.K_q):
+                    if event.key == pygame.K_q:
                         exit_layout_edit_mode()
                     elif event.key == pygame.K_r:
                         reset_selected_layout()
                 elif event.type == pygame.MOUSEBUTTONDOWN:
+                    if not on_stage(event.pos):
+                        continue
                     if event.button == 3:
                         if layout_editing:
                             exit_layout_edit_mode()
@@ -1708,7 +1748,8 @@ class Live2DModule:
                     layout_dragging = False
                     layout_last_mouse_pos = None
                 elif event.type == pygame.MOUSEMOTION and layout_editing and layout_dragging:
-                    if layout_last_mouse_pos is not None:
+                    current_pos = event.pos if on_stage(event.pos) else None
+                    if current_pos is not None and layout_last_mouse_pos is not None:
                         last_x, last_y = layout_last_mouse_pos
                         current_x, current_y = event.pos
                         _, _, viewport_width, viewport_height = stage_viewport()
@@ -1726,8 +1767,8 @@ class Live2DModule:
                         apply_slot_layout(layout_selected_slot)
                         layout_dirty_slots.add(layout_selected_slot)
                         show_layout_edit_overlay()
-                    layout_last_mouse_pos = event.pos
-                elif event.type == pygame.MOUSEWHEEL and layout_editing:
+                    layout_last_mouse_pos = current_pos
+                elif event.type == pygame.MOUSEWHEEL and layout_editing and on_stage(pygame.mouse.get_pos()):
                     model_layouts[layout_selected_slot] = model_layouts[layout_selected_slot].zoomed(int(event.y))
                     apply_slot_layout(layout_selected_slot)
                     layout_dirty_slots.add(layout_selected_slot)
@@ -1779,7 +1820,7 @@ class Live2DModule:
             ):
                 self.force_eyes_open = True
 
-            glClear(GL_COLOR_BUFFER_BIT)
+            clear_stage()
 
             for model in model_group:
                 if model is not None:

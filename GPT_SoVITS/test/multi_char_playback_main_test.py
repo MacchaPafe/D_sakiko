@@ -250,6 +250,21 @@ def test_auto_from_menu_has_busy_gate_and_callback_rechecks_state(host, app, mon
     browser.close()
 
 
+@pytest.mark.parametrize("highlight,explicit,expected", [
+    (1, None, 1), (None, None, 0), (9, None, 0), (1, 0, 0),
+])
+def test_director_mode_uses_highlight_unless_sentence_specified(host, app, highlight, explicit, expected):
+    """导演模式跟随高亮，末句播完也不跳回开头，右键指定句优先。"""
+    host._playback_highlight = SimpleNamespace(index=highlight)
+    host._playback_status.update(phase="ended", current_index=1, pending_index=2)
+    if explicit is None:
+        host.open_performance_editor()
+    else:
+        host.open_performance_editor(explicit)
+    assert take_command(host)["action"] == "reserve_editor"
+    assert host._editor_request["message"] is host.current_chat.message_list[expected]
+
+
 def test_editor_opens_only_after_matching_reservation(host, app, monkeypatch):
     """请求发出时不先创建窗口，当前舞台确认占用后才绑定原消息进入编排。"""
     from ui_small_theater import multi_char_editor
