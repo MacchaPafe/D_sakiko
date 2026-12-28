@@ -47,6 +47,7 @@
       "GPT_SoVITS/text/ja_userdic/userdict.md5"
     ],
     "include": [
+      "font/ResourceHanRoundedCN-Medium.ttf",
       "dsakiko_webui/frontend/dist/**"
     ]
   },

@@ -728,6 +728,7 @@ class Live2DModule(SingleCharacterPerformance):
         except Exception:
             pass
 
+        overlay.dispose()
         model_notice.dispose()
         session.close()
         #结束pygame

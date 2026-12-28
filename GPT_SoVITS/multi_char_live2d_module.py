@@ -102,294 +102,264 @@ def _load_cjk_font(size: int, bold: bool = False) -> pygame.font.Font:
     return font
 
 
+def _load_rounded_font(size: int) -> pygame.font.Font:
+    """按实际渲染像素加载字幕和胶囊转场共用的资源圆体 Medium，加载失败时回退到默认中文字体。"""
+    if not pygame.font.get_init():
+        pygame.font.init()
+    path = Path(script_dir).parent / "font" / "ResourceHanRoundedCN-Medium.ttf"
+    try:
+        return pygame.font.Font(str(path), size)
+    except (OSError, pygame.error):
+        logger.warning("无法加载资源圆体 %s，使用默认字体", path)
+        return _load_cjk_font(size)
+
+
 class TextOverlay:
-    def __init__(self, window_size:tuple,char_names:list):
-        self.win_w, self.win_h = window_size
-        self.texture_id = glGenTextures(1)
+    """主聊天和小剧场共用。按视口像素排整句，打字时仅更新新出现的文字区域。"""
 
-        # === 1. 动态计算画布尺寸 (基于窗口大小) ===
-        self.surface_w = int(self.win_w * 0.8)  # 宽度占窗口 90%
-        self.surface_h = int(self.win_h * 0.15)  # 高度占窗口 35%
+    COLOR_PINK_BG = (255, 59, 113, 255)
+    COLOR_TEXT_MAIN = (37, 41, 57)
+    COLOR_TRANSLATION = (83, 91, 112)
+    CHARS_PER_SECOND = 120
+    MAX_ROWS = 9
 
-        self.rect_surface = pygame.Surface((self.surface_w, self.surface_h), pygame.SRCALPHA)
-
-        # === 2. 动态计算字体大小 (基于画布高度) ===
-        # 设定字号为画布高度的 14% (主文本) 和 12% (名字)
-        # max(12, ...) 是为了防止窗口太小时字号变为 0 或太小看不清
-        self.font_size_main = max(12, int(self.surface_h * 0.14))
-        self.font_size_name = max(10, int(self.surface_h * 0.15))
-
-        # macOS 下常见问题：找不到“微软雅黑”导致回退字体不含中文，显示成方块
-        self.main_font = _load_cjk_font(self.font_size_main, bold=True)
-        self.name_font = _load_cjk_font(self.font_size_name, bold=True)
-
-        # === 3. 动态计算 UI 元素的尺寸参数 ===
-        # 名字框高度：占画布高度的 22%
-        self.ui_name_box_h = int(self.surface_h * 0.22)
-        # 名字框圆角
-        self.ui_name_radius = self.ui_name_box_h // 2
-
-        # 主框圆角
-        self.ui_main_radius = int(self.surface_h * 0.15)
-        # 边框粗细：至少 2 像素
-        self.ui_border_thick = max(3, int(self.surface_h * 0.015))
-
-        # 文本边距
-        self.ui_padding_x = int(self.surface_w * 0.02)
-
-        # === 颜色定义 ===
-        self.COLOR_WHITE_BG = (255, 255, 255, 220)
-        self.COLOR_BLACK_BORDER = (0, 0, 0, 48)
-        self.COLOR_PINK_BG = (255, 59, 113, 255)
-        self.COLOR_TEXT_MAIN = (60, 60, 60)
-        self.COLOR_TEXT_NAME = (255, 255, 255)
-
-        # === OpenGL 坐标 ===
-        bottom_y = -0.95
-        # 动态计算上边界：根据 surface_h 在 win_h 中的占比推算
-        # OpenGL 坐标系高度是 2.0 (-1 到 1)
-        top_y = bottom_y + (self.surface_h / self.win_h) * 2 * 0.95
-
-        self.quad_vertices = [
-            -0.8, top_y, 0.0,
-            0.8, top_y, 0.0,
-            0.8, bottom_y, 0.0,
-            -0.8, bottom_y, 0.0
-        ]
-
-        # === 【新增】打字机效果所需的状态变量 ===
-        self.full_text = ""  # 完整的目标文本
-        self.current_text = ""  # 当前屏幕上显示的文本
-        self.char_pointer = 0.0  # 当前显示到的字符索引 (用浮点数以支持非整数速度)
-        self.typing_speed = 2  # 打字速度：每帧显示的字符数
-        self.current_char_name = ""  # 当前角色名 (用于重绘)
-        self.is_typing = False  # 是否正在打字中
+    def __init__(self, window_size, char_names):
+        """初始化视口、字体缓存和打字状态，首次绘制时再创建 OpenGL 纹理。"""
+        self.viewport = window_size
+        self.texture_id = 0
         self.subtitle_mode = "both"
-        self.content = ("", "", None)  # 姓名、原文或系统提示、译文；None 标记系统提示。
-
-        try:
-            raw_star = pygame.image.load('./icons/star.png').convert_alpha()
-            # 动态缩放：让星星的大小等于主字体的大小 (或者稍微大一点，比如 1.2倍)
-            star_size = int(self.font_size_main * 1.0)
-            self.star_img = pygame.transform.smoothscale(raw_star, (star_size, star_size))
-        except Exception:
-            logger.exception("星星图标加载失败")
-            self.star_img = None  # 标记为 None，防止后面报错
-        if len(char_names)==1:
-            self.set_text(char_names[0], "...")
-        else:
-            self.set_text(f"{char_names[0]} & {char_names[1]}", "...")
+        self.content = ("", "", None)
+        self.full_text = self.current_text = ""
+        self.is_typing = False
+        self._font_cache = {}
+        self._dirty = True
+        self.set_text(" & ".join(char_names[:2]), "...")
 
     def set_text(self, char_name, text, translation=None):
-        """设置打字目标；提供译文时按字幕偏好组合，否则作为系统提示显示。"""
-        self.content = (char_name, text, translation)
-        if translation is not None:
-            if self.subtitle_mode == "original":
-                text = text.strip()
-            elif self.subtitle_mode == "translation":
-                text = translation.strip() or text.strip()
-            else:
-                text = "\n".join(part.strip() for part in (text, translation) if part.strip())
-        # 如果文本没变，就不重置（防止重复调用导致闪烁）
-        if text == self.full_text and char_name == self.current_char_name:
+        """保存原始台词供退出编辑时恢复，相同内容重复传入时保留打字进度。
+
+        translation 为 None 表示不受字幕偏好影响的操作提示，空字符串表示台词暂无译文。
+        """
+        content = (char_name, text, translation)
+        if content == self.content:
             return
+        self.content = content
+        self._prepare_text()
 
-        self.current_char_name = char_name
-        self.full_text = text
-        self.char_pointer = 0.0  # 重置指针
-        self.current_text = ""  # 清空当前显示
-        self.is_typing = True  # 开始打字状态
-
-        # 立即渲染第一帧（空的或者只有名字），避免黑屏
-        self._render_texture()
+    def _prepare_text(self):
+        """按字幕偏好组合主文和译文，重置打字计时，并标记下一帧需要重新排版。"""
+        name, text, translation = self.content
+        self.current_char_name = name
+        self.secondary = ""
+        if translation is not None:
+            text, translation = text.strip(), translation.strip()
+            if self.subtitle_mode == "translation":
+                text = translation or text
+            elif self.subtitle_mode == "both":
+                if text:
+                    self.secondary = translation
+                else:
+                    text = translation
+        self.primary = text
+        self.full_text = text + ("\n" + self.secondary if self.secondary else "")
+        self.current_text = ""
+        self.is_typing = bool(self.full_text)
+        self._started = time.monotonic()
+        self._dirty = True
 
     def set_subtitle_mode(self, mode):
-        """切换显示偏好；当前台词完整重绘，系统提示不受影响。"""
+        """切换原文、译文或双语模式，立即显示当前完整台词，保留操作提示的打字进度。"""
         if mode not in ("original", "translation", "both") or mode == self.subtitle_mode:
             return
         self.subtitle_mode = mode
         if self.content[2] is not None:
-            self.set_text(*self.content)
+            self._prepare_text()
             self.current_text = self.full_text
-            self.char_pointer = float(len(self.full_text))
             self.is_typing = False
-            self._render_texture()
 
     def update(self):
+        """根据经过的时间推进可见字符数，使不同帧率下的打字速度一致。"""
+        if self.is_typing:
+            count = int((time.monotonic() - self._started) * self.CHARS_PER_SECOND)
+            self.current_text = self.full_text[:count]
+            self.is_typing = count < len(self.full_text)
+
+    def _font(self, size):
+        """正文和姓名共用项目内的资源圆体 Medium，按显示字号缓存两倍大小的字体。"""
+        if size not in self._font_cache:
+            self._font_cache[size] = _load_rounded_font(size * 2)
+        return self._font_cache[size]
+
+    @staticmethod
+    def _lines(text, font, width):
+        """按像素宽度折行，优先在标点后断句，最后两行尽量均衡。"""
+        start = 0
+        for paragraph in text.split("\n"):
+            if not paragraph:
+                yield start, ""
+            while paragraph:
+                n = 1
+                while n < len(paragraph) and font.size(paragraph[:n + 1])[0] <= width:
+                    n += 1
+                if n < len(paragraph):
+                    stops = "，。！？、；：,.!?"
+                    forbidden = stops + "…」』）】"
+                    while n > 1 and paragraph[n] in forbidden:
+                        n -= 1
+                    # 仅在余文能完整放入下一行时提前折行，避免为平衡行宽多占一行。
+                    if len(paragraph) <= 3 * n:
+                        choices = [i for i in range(max(1, n // 3), n + 1)
+                                   if paragraph[i - 1] in stops and paragraph[i] not in forbidden
+                                   and font.size(paragraph[i:])[0] <= width]
+                        if choices:
+                            n = min(choices, key=lambda i: abs(
+                                font.size(paragraph[:i])[0] - font.size(paragraph[i:])[0]))
+                yield start, paragraph[:n]
+                start += n
+                paragraph = paragraph[n:]
+            start += 1
+
+    def _layout(self):
+        """根据视口排好完整台词，记录每行在全文中的起点、文本、字体和颜色。"""
+        import re
+
+        # 先按全文识别动作描写，折行后仍能按原始字符位置分色。
+        self.actions = [m.span() for m in re.finditer(r"（[^（）\n]+）|\([^()\n]+\)", self.full_text)]
+        width, height = self.viewport
+        self.width = max(1, round(width * 0.8))
+        self.padding = round(self.width * 0.031)
+        self.scale = height / 1080
+        self.rows = []
+        parts = [(0, self.primary, 25, self.COLOR_TEXT_MAIN)]
+        if self.secondary:
+            parts.append((len(self.primary) + 1, self.secondary, 23, self.COLOR_TRANSLATION))
+        for offset, text, size, color in parts:
+            font = self._font(max(8, round(size * self.scale)))
+            for start, line in self._lines(text, font, 2 * (self.width - 2 * self.padding)):
+                self.rows.append((offset + start, line, font, color))
+        # 以 1080p 下 42 像素为基准，行高至少容纳主字体。两倍字号的实际高度除以 2 后向上取整。
+        self.line_height = max(round(42 * self.scale), (self.rows[0][2].get_height() + 1) // 2)
+        self._dirty = False
+
+    def _build_panel(self, first):
+        """从第 first 行开始构建可见区域，上传底板和姓名框，缓存各行图像供逐字显示。
+
+        面板高度由完整排版决定，超长台词滚动时保持姓名框和底边位置不变。
         """
-        【新增】需要在 Pygame 主循环中每帧调用
-        负责计算当前应该显示多少个字
-        """
-        if not self.is_typing:
-            return
-
-        # 1. 增加指针
-        if self.char_pointer < len(self.full_text):
-            self.char_pointer += self.typing_speed
-
-            # 2. 截取当前应该显示的文本
-            # int() 向下取整，保证索引是整数
-            display_count = int(self.char_pointer)
-
-            # 防越界处理
-            if display_count > len(self.full_text):
-                display_count = len(self.full_text)
-
-            new_slice = self.full_text[:display_count]
-
-            # 3. 只有当显示的文字真的变多了，才重新生成纹理 (节省性能)
-            if new_slice != self.current_text:
-                self.current_text = new_slice
-                self._render_texture()  # 调用绘图逻辑
-
-            # 检查是否打完了
-            if display_count >= len(self.full_text):
-                self.is_typing = False
-        else:
-            self.is_typing = False
-
-    def _render_texture(self):
-        """重绘字幕纹理，无角色消息收起姓名区域而不保留空行。"""
-        char_name = self.current_char_name
-        text = self.current_text  # <--- 关键：画的是截取后的部分文本
-        self.rect_surface.fill((0, 0, 0, 0))
-
-        # === 使用 __init__ 里计算好的动态参数 ===
-
-        # 1. 布局定位
-        # 主框向下偏移，给名字框留出位置（正好等于名字框高度）
-        main_box_offset_y = self.ui_name_box_h if char_name else self.ui_border_thick // 2
-
-        main_rect = pygame.Rect(
-            self.ui_border_thick // 2,
-            main_box_offset_y,
-            self.surface_w - self.ui_border_thick,
-            self.surface_h - main_box_offset_y - self.ui_border_thick // 2
-        )
-
-        # 2. 绘制主对话框
-        pygame.draw.rect(self.rect_surface, self.COLOR_WHITE_BG, main_rect, border_radius=self.ui_main_radius)
-        pygame.draw.rect(self.rect_surface, self.COLOR_BLACK_BORDER, main_rect, width=self.ui_border_thick,
-                         border_radius=self.ui_main_radius)
-
-        # 3. 绘制名字框
-        name_w, _ = self.name_font.size(char_name)
-        # 名字框宽度 = 文字宽 + 左右各 0.8倍字号的 padding
-        name_box_width = int(self.surface_w * 0.15)
-        # 位置：紧贴主框上沿 (main_box_offset_y - self.ui_name_box_h = 0)
-        # x坐标：左边距
-        # name_rect_x = int(self.surface_w * 0.05)
-        name_rect = pygame.Rect(0, 0, name_box_width, self.ui_name_box_h)
-        if char_name:
-            pygame.draw.rect(self.rect_surface, self.COLOR_PINK_BG, name_rect, border_radius=self.ui_name_radius)
-            # 名字框的白描边
-            pygame.draw.rect(self.rect_surface, (255, 255, 255, 255), name_rect,
-                             width=max(2, self.ui_border_thick // 2), border_radius=self.ui_name_radius)
-
-            name_txt_img = self.name_font.render(char_name, True, self.COLOR_TEXT_NAME)
-            name_txt_offset_x = name_rect.center[0]-name_box_width/2+self.font_size_name*len(char_name)/2
-            name_txt_rect = name_txt_img.get_rect(center=name_rect.center)
-            self.rect_surface.blit(name_txt_img, name_txt_rect)
-
-        # 4. 绘制文本
-        # 文本起始Y：主框偏移 + 名字框高度的一半作为 Padding
-        text_start_y = main_box_offset_y + int(self.ui_name_box_h * 0.75)
-
-        max_text_width = self.surface_w - (self.ui_padding_x * 2)
-        lines = self.wrap_text(text, self.main_font, max_text_width)
-
-        y_offset = text_start_y
-        # 动态行距：字号的 1.5 倍
-        line_spacing = int(self.font_size_main * 1.5)
-
-        for line in lines:
-            txt_img = self.main_font.render(line, True, self.COLOR_TEXT_MAIN)
-            self.rect_surface.blit(txt_img, (self.ui_padding_x, y_offset))
-            y_offset += line_spacing
-
-        if self.star_img is not None:
-            star_x = name_rect.center[0] + name_box_width / 2 - 2 * self.ui_name_radius
-            star_y=name_rect.center[1]-self.ui_name_box_h/4
-            #self.rect_surface.blit(self.star_img, (star_x, star_y))
-
-        # 5. 生成纹理 (保持不变)
-        texture_data = pygame.image.tostring(self.rect_surface, "RGBA", True)
-        width, height = self.rect_surface.get_size()
-        glBindTexture(GL_TEXTURE_2D, self.texture_id)
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, texture_data)
-        glBindTexture(GL_TEXTURE_2D, 0)
-
-
-    def draw(self):
-        # 【关键修改2】保存之前的状态 (存档)
-        # 这会保存深度测试、混合模式、剔除模式等所有状态
-        glPushAttrib(GL_ALL_ATTRIB_BITS)
-
-        # 【关键修改3】强制设置 UI 绘制所需的状态
-        glUseProgram(0)  # 必加：切回固定管线，禁用Live2D shader
-        # glBindBuffer(GL_ARRAY_BUFFER, 0)  # 解绑顶点缓冲区 !!!关键!!!
-        # glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, 0)  # 解绑索引缓冲区 !!!关键!!!
-        # glBindVertexArray(0)  # 解绑 VAO (如果有)
-        # glDisable(GL_DEPTH_TEST)  # 必加：关闭深度测试，让文字直接画在屏幕最前面
-        # glDisable(GL_CULL_FACE)  # 必加：关闭面剔除，防止画反了看不见
-        # glDisable(GL_LIGHTING)  # 关闭光照（如果有的话）
-        # glMatrixMode(GL_PROJECTION)  # 切换到投影矩阵
-        # glLoadIdentity()  # 重置为单位矩阵 (默认视口 -1 到 1)
-        # glMatrixMode(GL_MODELVIEW)  # 切换到模型视图矩阵
-        # glLoadIdentity()  # 重置
-        # for i in range(5):
-        #     glDisableVertexAttribArray(i)
-
-            # 确保只使用 0号纹理单元
-        glActiveTexture(GL_TEXTURE0)
-        #
-
-        glEnable(GL_BLEND)  # 开启混合
-        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA)
-
-        glEnable(GL_TEXTURE_2D)
-        glBindTexture(GL_TEXTURE_2D, self.texture_id)
-
-        # 重置绘制颜色为纯白，防止之前 Live2D 的颜色残留影响贴图颜色
-        glColor4f(1, 1, 1, 1)
-
-        glBegin(GL_QUADS)
-        # 纹理坐标 (0,0) 通常对应左下，(0,1) 对应左上
-        # 如果 tostring(..., True) 翻转了，这里的映射应该是直观的
-        glTexCoord2f(0, 1)
-        glVertex3f(self.quad_vertices[0], self.quad_vertices[1], self.quad_vertices[2])  # 左上
-        glTexCoord2f(1, 1)
-        glVertex3f(self.quad_vertices[3], self.quad_vertices[4], self.quad_vertices[5])  # 右上
-        glTexCoord2f(1, 0)
-        glVertex3f(self.quad_vertices[6], self.quad_vertices[7], self.quad_vertices[8])  # 右下
-        glTexCoord2f(0, 0)
-        glVertex3f(self.quad_vertices[9], self.quad_vertices[10], self.quad_vertices[11])  # 左下
-        glEnd()
-
-        # 【关键修改4】恢复之前的状态 (读档)
-        glPopAttrib()
-
-    def wrap_text(self, text, font,max_width):
-        # ... (保持原来的换行代码不变) ...
-        words = list(text)
-        lines = []
-        current_line = []
-        for word in words:
-            if word=='\n':
-                lines.append(''.join(current_line))
-                current_line = []
+        self.first = first
+        rows = self.rows[first:first + self.MAX_ROWS]
+        name = self.current_char_name
+        unit = self.scale
+        name_h = max(14, round(38 * unit)) if name else 0
+        offset = name_h // 3
+        inset = max(4, round(22 * unit))
+        top = name_h + max(1, round(4 * unit)) if name else inset
+        height = top + max(2, len(rows)) * self.line_height + inset
+        w = self.width
+        panel = pygame.Surface((2 * w, 2 * height), pygame.SRCALPHA)
+        radius = round(36 * unit)
+        pygame.draw.rect(panel, (28, 35, 55, 30), (0, 2 * offset + 4, 2 * w, 2 * (height - offset) - 4),
+                         border_radius=radius)
+        pygame.draw.rect(panel, (255, 251, 252, 235), (0, 2 * offset, 2 * w, 2 * (height - offset) - 4),
+                         border_radius=radius)
+        if name:
+            label = self._font(max(8, round(22 * unit))).render(name, True, (255, 255, 255))
+            left = round(w * 0.026)
+            box_w = min(w - 2 * left, max(round(120 * unit), label.get_width() // 2 + name_h))
+            border = max(2, round(4 * unit))
+            box = pygame.Rect(2 * left, border, 2 * box_w, 2 * name_h)
+            pygame.draw.rect(panel, (255, 255, 255), box.inflate(2 * border, 2 * border),
+                             border_radius=round(24 * unit) + border)
+            pygame.draw.rect(panel, self.COLOR_PINK_BG, box, border_radius=round(24 * unit))
+            limit = max(1, box.width - name_h)
+            if label.get_width() > limit:
+                label = pygame.transform.smoothscale(label, (limit, label.get_height()))
+            panel.blit(label, label.get_rect(center=box.center))
+        self.surface = pygame.transform.smoothscale(panel, (w, height))
+        self._uploaded = 0
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, height, 0, GL_RGBA, GL_UNSIGNED_BYTE,
+                     pygame.image.tostring(self.surface, "RGBA", True))
+        # 完整行只光栅化一次，之后从合成结果逐段上传。
+        self.strips = []
+        for index, (start, line, font, color) in enumerate(rows):
+            if not line:
                 continue
-            test_line = ''.join(current_line + [word])
-            w, h = font.size(test_line)
-            if w < max_width:
-                current_line.append(word)
-            else:
-                lines.append(''.join(current_line))
-                current_line = [word]
-        lines.append(''.join(current_line))
-        return lines
+            label = font.render(line, True, color)
+            for begin, end in self.actions:
+                lo, hi = max(0, begin - start), min(len(line), end - start)
+                if lo < hi:
+                    left = font.size(line[:lo])[0]
+                    right = font.size(line[:hi])[0]
+                    label.fill((130, 116, 136, 255), (left, 0, right - left, label.get_height()),
+                               special_flags=pygame.BLEND_RGB_MAX)
+            y = top + index * self.line_height + (self.line_height - label.get_height() // 2) // 2
+            rect = panel.blit(label, (2 * self.padding, 2 * y))
+            strip = pygame.Rect(self.padding, y, (rect.width + 1) // 2, (rect.height + 1) // 2)
+            if strip.width and strip.height:
+                image = pygame.transform.smoothscale(panel.subsurface(rect), strip.size)
+                self.strips.append((start, line, font, strip, image))
+
+    def _reveal(self, count):
+        """显示全文的前 count 个字符，仅将本次新增的文字区域上传到字幕纹理。"""
+        for start, line, font, strip, image in self.strips:
+            if start >= count or start + len(line) <= self._uploaded:
+                continue
+            def edge(n):
+                """将全文已显示的字符数换算成本行图像内的横向像素边界。"""
+                if n <= start:
+                    return 0
+                if n >= start + len(line):
+                    return strip.width
+                return min(strip.width, round(font.size(line[:n - start])[0] / 2))
+            left, right = edge(self._uploaded), edge(count)
+            if right <= left:
+                continue
+            rect = pygame.Rect(strip.x + left, strip.y, right - left, strip.height)
+            pixels = pygame.image.tostring(image.subsurface((left, 0, rect.width, rect.height)), "RGBA", True)
+            glTexSubImage2D(GL_TEXTURE_2D, 0, rect.x, self.surface.get_height() - rect.bottom,
+                            rect.width, rect.height, GL_RGBA, GL_UNSIGNED_BYTE, pixels)
+        self._uploaded = count
+
+    def draw(self, viewport=None):
+        """在视口底部居中绘制字幕，尺寸变化时重新排版并恢复当前打字进度。"""
+        from live2d_support.multi_char_stage_render import draw_quad
+        if not self.full_text and not self.current_char_name:
+            return
+        if viewport and self.viewport != viewport:
+            self.viewport = viewport
+            self._font_cache.clear()
+            self._dirty = True
+        width, height = self.viewport
+        if min(width, height) < 32:
+            return
+        count = len(self.current_text)
+        if self._dirty or self._uploaded != count:
+            glActiveTexture(GL_TEXTURE0)
+            if not self.texture_id:
+                self.texture_id = glGenTextures(1)
+            glBindTexture(GL_TEXTURE_2D, self.texture_id)
+            if self._dirty:
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR)
+                glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR)
+                self._layout()
+                self.first = -1
+            shown = sum(start < count for start, *_ in self.rows)
+            first = max(0, shown - self.MAX_ROWS)
+            if first != self.first:
+                self._build_panel(first)
+            self._reveal(count)
+            glBindTexture(GL_TEXTURE_2D, 0)
+        left = (width - self.width) // 2
+        bottom = round(height * 0.025)
+        draw_quad(self.texture_id, bounds=(2 * left / width - 1, 2 * bottom / height - 1,
+                                           2 * (left + self.width) / width - 1,
+                                           2 * (bottom + self.surface.get_height()) / height - 1))
+
+    def dispose(self):
+        """在 OpenGL 上下文关闭前释放字幕纹理，允许重复调用。"""
+        if self.texture_id:
+            glDeleteTextures([self.texture_id])
+            self.texture_id = 0
 
 
 class ModelLoadNoticeOverlay:
@@ -1032,7 +1002,7 @@ class Live2DModule:
         from live2d_support.multi_char_stage_render import StageBackgrounds, ActorCompositor, CapsuleOverlay, draw_quad
         backgrounds = StageBackgrounds(Path(self.BACK_IMAGE).name, display)
         actor_compositor = ActorCompositor()
-        capsule_overlay = CapsuleOverlay(_load_cjk_font)
+        capsule_overlay = CapsuleOverlay(_load_rounded_font)
 
         global idle_recover_timer
 
@@ -1105,7 +1075,7 @@ class Live2DModule:
             draw_stage_actors()
             if not stage.capsule:
                 model_notice_overlay.draw()
-                overlay.draw()
+                overlay.draw(stage_viewport()[2:])
             if stage.black > 0:
                 draw_quad(alpha=stage.black)
             if stage.capsule is not None:
@@ -1877,7 +1847,7 @@ class Live2DModule:
             overlay.update()
             if not (stage.timing and stage.timing.capsule_hold_ms):
                 model_notice_overlay.draw()
-                overlay.draw()
+                overlay.draw(stage_viewport()[2:])
             if stage.black > 0:
                 draw_quad(alpha=stage.black)
             if stage.capsule is not None:
@@ -1905,6 +1875,7 @@ class Live2DModule:
         except Exception:
             pass
         try:
+            overlay.dispose()
             model_notice_overlay.dispose()
         except Exception:
             pass

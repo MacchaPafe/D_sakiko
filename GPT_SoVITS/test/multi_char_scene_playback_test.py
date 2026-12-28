@@ -25,19 +25,44 @@ def subtitle_overlay():
     tree = ast.parse(source.read_text(encoding="utf-8-sig"))
     overlay_class = next(node for node in tree.body if isinstance(node, ast.ClassDef)
                          and node.name == "TextOverlay")
-    overlay_class.body = [node for node in overlay_class.body if isinstance(node, ast.FunctionDef)
-                          and node.name in ("set_text", "set_subtitle_mode", "update")]
-    namespace = {}
+    clock = SimpleNamespace(now=0.0)
+    namespace = {"time": SimpleNamespace(monotonic=lambda: clock.now)}
     exec(compile(ast.Module(body=[overlay_class], type_ignores=[]), str(source), "exec"), namespace)
-    overlay = namespace["TextOverlay"]()
-    overlay.subtitle_mode = "both"
-    overlay.content = ("", "", None)
-    overlay.full_text = overlay.current_text = overlay.current_char_name = ""
-    overlay.char_pointer = 0.0
-    overlay.typing_speed = 2
-    overlay.is_typing = False
-    overlay._render_texture = Mock()
+    overlay = namespace["TextOverlay"]((1080, 1080), ["A"])
+    overlay.clock = clock
     return overlay
+
+
+@pytest.mark.parametrize("fps", [30, 60, 120])
+def test_typing_follows_elapsed_time_even_when_frames_are_skipped(subtitle_overlay, fps):
+    overlay = subtitle_overlay
+    overlay.set_text("A", "甲" * 150)
+    for frame in range(1, fps // 2 + 1):
+        overlay.clock.now = frame / fps
+        overlay.update()
+    assert overlay.current_text == "甲" * 60
+    overlay.clock.now = 2.0
+    overlay.update()
+    assert overlay.current_text == overlay.full_text
+    assert not overlay.is_typing
+
+
+def test_layout_prepares_whole_sentence_and_promotes_lone_translation(subtitle_overlay):
+    overlay = subtitle_overlay
+    overlay._font = lambda size: SimpleNamespace(
+        pixels=size, size=lambda text: (len(text) * size * 2, size * 2), get_height=lambda: size * 2)
+    overlay.set_text("A", "甲" * 32 + "。\n乙", "译文")
+    overlay._layout()
+    assert not overlay.current_text
+    assert [(start, line) for start, line, *_ in overlay.rows] == [
+        (0, "甲" * 31), (31, "甲。"), (34, "乙"), (36, "译文")]
+    assert overlay.rows[-1][2].pixels == 23
+    assert overlay.rows[-1][3] == overlay.COLOR_TRANSLATION
+    overlay.set_subtitle_mode("translation")
+    overlay._layout()
+    assert len(overlay.rows) == 1
+    assert overlay.rows[0][2].pixels == 25
+    assert overlay.rows[0][3] == overlay.COLOR_TEXT_MAIN
 
 
 @pytest.mark.parametrize("mode,original,translation,expected", [
@@ -61,12 +86,14 @@ def test_subtitle_switch_completes_current_text_and_next_line_types(subtitle_ove
     """中途切换立即显示当前整句，下一句仍按原打字效果推进。"""
     overlay = subtitle_overlay
     overlay.set_text("A", "abcdef", "翻译")
+    overlay.clock.now += 1 / 60
     overlay.update()
     assert overlay.current_text == "ab"
     overlay.set_subtitle_mode("translation")
     assert overlay.current_text == "翻译"
     assert not overlay.is_typing
     overlay.set_text("A", "下一句", "uvwxyz")
+    overlay.clock.now += 1 / 60
     overlay.update()
     assert overlay.current_text == "uv"
     assert overlay.is_typing
@@ -78,6 +105,7 @@ def test_subtitle_restore_uses_latest_mode_and_help_is_unfiltered(subtitle_overl
     overlay.set_text("", "原文", "译文")
     saved = overlay.content
     overlay.set_text("", "操作提示")
+    overlay.clock.now += 1 / 60
     overlay.update()
     shown = overlay.current_text
     overlay.set_subtitle_mode("translation")
