@@ -16,7 +16,7 @@ from qconfig import d_sakiko_config as settings
 from theater_generation.assets import AssetCatalog, GROUPS, enabled
 from theater_generation.image_annotation import model_choices
 from .asset_jobs import Work, annotations, scan
-from .generation import generation_style, button, label
+from .generation import generation_style, button, downloader_button, label
 from .generation_progress import StatusIcon
 from .multi_char_style import editor_font
 
@@ -189,7 +189,16 @@ class AssetLibrary(QDialog):
         self.filter.addItems(["全部状态", "已标注", "未标注", "AI 可选", "仅手动"])
         self.sort = QComboBox()
         self.sort.addItems(["名称升序", "名称降序", "文件名"])
-        browse.addLayout(row(self.search, self.filter, self.sort))
+        self.refresh_button = button("", callback=lambda: self.reload())
+        self.refresh_button.setIcon(FluentIcon.SYNC.icon(color="#507BC1"))
+        self.refresh_button.setIconSize(QSize(p, p))
+        self.refresh_button.setStyleSheet("padding: 0;")
+        self.refresh_button.setToolTip("重新扫描背景图片与背景音乐")
+        self.refresh_button.setAccessibleName("刷新素材库")
+        browse.addLayout(row(self.search, self.filter, self.sort, self.refresh_button))
+        self.sort.ensurePolished()
+        side = self.sort.sizeHint().height()
+        self.refresh_button.setFixedSize(side, side)
         self.list = QListWidget()
         self.list.setAcceptDrops(False)
         self.list.setDragEnabled(False)
@@ -210,7 +219,7 @@ class AssetLibrary(QDialog):
         self.count = label("", "hint")
         self.use = button("使用此素材", "primary", self.apply_choice)
         self.use.setVisible(bool(group))
-        main.addLayout(row(self.count, None, button("打开素材文件夹", "link", self.folder),
+        main.addLayout(row(self.count, None, downloader_button(p), button("打开素材文件夹", "link", self.folder),
                            button("取消" if group else "关闭", "", self.reject), self.use))
         self.search.textChanged.connect(self.rebuild)
         self.filter.currentIndexChanged.connect(self.rebuild)
@@ -276,6 +285,7 @@ class AssetLibrary(QDialog):
             return
         self.busy = True
         self.add_files.setEnabled(False)
+        self.refresh_button.setEnabled(False)
         self.count.setText("正在读取素材…")
         self.worker = Work(None, partial(scan, self.catalog, files))
         self.worker.signals.done.connect(self.loaded)
@@ -285,6 +295,7 @@ class AssetLibrary(QDialog):
         """刷新目录并定位最后导入的素材，汇总展示失败文件。"""
         self.busy = False
         self.add_files.setEnabled(True)
+        self.refresh_button.setEnabled(True)
         if error:
             self.empty.setText("读取失败")
             self.count.setText("素材库读取失败")

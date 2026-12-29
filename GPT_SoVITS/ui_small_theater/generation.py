@@ -68,6 +68,15 @@ def button(text, name="", callback=None, *, icon=None, pixels=None):
     return widget
 
 
+def downloader_button(pixels):
+    """剧本创作和素材库共用主程序的独立资源下载器入口。"""
+    def open_downloader():
+        from qtUI import MoreFunctionWindow
+        MoreFunctionWindow.open_live2d_downloader()
+
+    return button("打开资源下载器", "link", open_downloader, icon=FluentIcon.DOWNLOAD, pixels=pixels)
+
+
 def label(text, name="heading"):
     """用纯文本展示标题和来自剧本的提示，避免误解释为 HTML。"""
     widget = QLabel()
@@ -627,18 +636,12 @@ class GenerationForm(QWidget):
                                 icon=FluentIcon.ADD, pixels=self.px)
             else:
                 notice = f"角色「{name}」尚未加入软件包，可从数字小祥资源下载器安装后重启小剧场。"
-                action = button("打开资源下载器", "link", self.open_downloader,
-                                icon=FluentIcon.DOWNLOAD, pixels=self.px)
+                action = downloader_button(self.px)
             message = label(notice, "hint")
             message.setWordWrap(True)
             line.addWidget(message, 1)
             line.addWidget(action)
             self.mentions.addWidget(row)
-
-    def open_downloader(self):
-        """沿用主程序的独立下载器入口。"""
-        from qtUI import MoreFunctionWindow
-        MoreFunctionWindow.open_live2d_downloader()
 
     def build_options(self):
         """篇幅和演出偏好，局部改写由选区和指令决定句数。"""
