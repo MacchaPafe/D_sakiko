@@ -296,7 +296,7 @@ describe('Live2DRuntimeController', () => {
     expect(model.position.set).toHaveBeenLastCalledWith(50, 88.5)
   })
 
-  it('repeats a long speaking motion at most twice', async () => {
+  it('does not replay an opening motion on a timer without pause data', async () => {
     vi.useFakeTimers()
     const model = fakeModel('long speech')
     fromMock.mockResolvedValue(model)
@@ -317,7 +317,129 @@ describe('Live2DRuntimeController', () => {
     await vi.advanceTimersByTimeAsync(5_000)
 
     const speakingCalls = model.motion.mock.calls.filter(([group]) => group === 'happiness')
-    expect(speakingCalls).toHaveLength(3)
+    expect(speakingCalls).toHaveLength(1)
+  })
+
+  it('uses the audio clock to change the face before the body, exactly once each', async () => {
+    const model = fakeModel('v3')
+    fromMock.mockResolvedValue(model)
+    const { controller } = createController()
+    const target = presentation('v3', 'v3')
+    target.capabilities.performance = performanceFixtures.catalog
+    target.capabilities.motion_files_by_group.__dsakiko_performance__ = ['nod_C.motion3.json', 'serious_C.motion3.json']
+    await controller.setPresentation(target)
+    let time = 0
+    const cue = {
+      kind: 'speaking', key: 'speech:1', turnId: 'turn', position: () => time,
+      speech: { duration: 12, latest: 10, pauses: [[4, 4.4], [5, 5.4], [7, 7.3]] },
+      performance: { motion: 'nod', expression: 'exp_smile01',
+        follow_up: { motion: 'serious', expression: 'exp_sad01' } },
+    }
+    await controller.setCue(cue)
+    model.motion.mockClear()
+    model.expression.mockClear()
+    time = 4.41
+    controller.updateFrame(0)
+    await vi.waitFor(() => expect(controller.performanceState.expression).toBe('exp_sad01'))
+    time = 4.6
+    model.finishMotion()
+    time = 5.4
+    controller.updateFrame(0)
+    expect(model.motion).not.toHaveBeenCalled()
+    time = 7.31
+    controller.updateFrame(0)
+    controller.updateFrame(0)
+    await vi.waitFor(() => expect(controller.performanceState.motion_id).toBe('serious'))
+    expect(model.motion).toHaveBeenCalledTimes(1)
+    expect(model.expression).toHaveBeenCalledTimes(1)
+    controller.destroy()
+  })
+
+  it.each([
+    [{ motion: 'serious', expression: 'exp_sad01' }, 1, 1],
+    [{ motion: 'missing', expression: 'exp_sad01' }, 0, 1],
+    [{ motion: 'serious', expression: 'exp_smile01' }, 1, 0],
+  ])('applies each changed V3 channel once at a shared pause for %j', async (follow, body, face) => {
+    const model = fakeModel('v3')
+    fromMock.mockResolvedValue(model)
+    const { controller } = createController()
+    const target = presentation('v3', 'v3')
+    target.capabilities.performance = performanceFixtures.catalog
+    target.capabilities.motion_files_by_group.__dsakiko_performance__ = ['nod_C.motion3.json', 'serious_C.motion3.json']
+    await controller.setPresentation(target)
+    let time = 0
+    await controller.setCue({
+      kind: 'speaking', key: 'speech:1', turnId: 'turn', position: () => time,
+      speech: { duration: 10, latest: 8, pauses: [[4.6, 5]] },
+      performance: { motion: 'nod', expression: 'exp_smile01', follow_up: follow },
+    })
+    time = 2
+    model.finishMotion()
+    model.motion.mockClear()
+    model.expression.mockClear()
+    time = 5
+    controller.updateFrame(0)
+    controller.updateFrame(0)
+    await vi.waitFor(() => {
+      expect(model.motion).toHaveBeenCalledTimes(body)
+      expect(model.expression).toHaveBeenCalledTimes(face)
+    })
+    controller.destroy()
+  })
+
+  it('chooses a different V2 file from the same group and cancels a stale load', async () => {
+    const model = fakeModel('v2')
+    fromMock.mockResolvedValue(model)
+    const { controller } = createController()
+    const target = presentation('v2')
+    const files = ['a', 'a', 'b']
+    target.capabilities.motion_files_by_group.happiness = files
+    await controller.setPresentation(target)
+    let time = 0
+    const cue = { kind: 'speaking', key: 'one', emotion: 'happiness', position: () => time,
+      speech: { duration: 9, latest: 7, pauses: [[5, 5.5]] } }
+    await controller.setCue(cue)
+    const opening = model.motion.mock.lastCall[1]
+    model.finishMotion()
+    model.motion.mockClear()
+    time = 5.5
+    controller.updateFrame(0)
+    await vi.waitFor(() => expect(model.motion).toHaveBeenCalledTimes(1))
+    expect(model.motion.mock.lastCall[0]).toBe('happiness')
+    expect(files[model.motion.mock.lastCall[1]]).not.toBe(files[opening])
+    time = 0
+    await controller.setCue({ ...cue, key: 'replay' })
+    model.finishMotion()
+    const loading = deferred()
+    model.internalModel.motionManager.loadMotion.mockReturnValueOnce(loading.promise)
+    time = 5.5
+    controller.updateFrame(0)
+    await controller.setCue({ kind: 'idle', key: 'cancelled:one' })
+    model.motion.mockClear()
+    loading.resolve({})
+    await loading.promise
+    await Promise.resolve()
+    expect(model.motion).not.toHaveBeenCalled()
+    controller.destroy()
+  })
+
+  it.each([null, 5.2, 5.75, 7.01])('skips paused, early, late or tail playback at %s', async (time) => {
+    const model = fakeModel('guard')
+    fromMock.mockResolvedValue(model)
+    const { controller } = createController()
+    const target = presentation('guard')
+    target.capabilities.motion_files_by_group.happiness = ['a', 'b']
+    await controller.setPresentation(target)
+    let position = 0
+    await controller.setCue({ kind: 'speaking', key: 'one', emotion: 'happiness', position: () => position,
+      speech: { duration: 9, latest: 7, pauses: [[5, time === 7.01 ? 7 : 5.5]] } })
+    model.finishMotion()
+    model.motion.mockClear()
+    position = time
+    controller.updateFrame(0)
+    await Promise.resolve()
+    expect(model.motion).not.toHaveBeenCalled()
+    controller.destroy()
   })
 
   it('waits for a speaking motion and recovery delay before idle', async () => {

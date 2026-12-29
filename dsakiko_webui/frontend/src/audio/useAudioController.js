@@ -254,6 +254,14 @@ export function useAudioController() {
     }
   }, [startPlayback])
 
+  // timeupdate 的间隔可能超过 200ms。只让当前播放实例按帧读取音频时钟。
+  const readPosition = useCallback((messageId, instanceId) => {
+    const audio = audioRef.current
+    if (!audio || audio.paused || audio.ended || audio.seeking || audio.error
+        || instanceId !== playbackInstanceRef.current || currentMessageRef.current?.id !== messageId) return null
+    return audio.currentTime
+  }, [])
+
   const stop = useCallback(() => {
     clearTimeout(textTimerRef.current)
     textTimerRef.current = null
@@ -275,6 +283,7 @@ export function useAudioController() {
     toggleMessage,
     stop,
     playback,
+    readPosition,
     volumeRef,
   }
 }

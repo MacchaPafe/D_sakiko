@@ -21,6 +21,7 @@ function AppExperience() {
   const {
     enqueue,
     playback,
+    readPosition,
     stop,
   } = audio
   const shouldAutoPlay = (
@@ -72,12 +73,14 @@ function AppExperience() {
       turnId: state.turnId,
       currentChatId: state.currentChatId,
       playback,
+      readPosition,
       playingMessage,
       cancelledTurnId: cancelledCueTurnId,
     })
   }, [
     cancelledCueTurnId,
     playback,
+    readPosition,
     playingMessage,
     state.currentChatId,
     state.phase,

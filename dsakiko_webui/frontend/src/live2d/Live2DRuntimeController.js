@@ -4,6 +4,8 @@ import {
   selectMotion,
   selectSemanticExpression,
   resolvePerformance,
+  planFollowUp,
+  followMotionTime,
 } from './cuePolicy'
 
 const THINKING_REPEAT_MS = 15_000
@@ -11,9 +13,7 @@ const IDLE_RECOVERY_DELAY_MS = 2_500
 const IDLE_FADE_IN_MS = 1_500
 const SPEAKING_FADE_IN_MS = 1_000
 const IDLE_REPEAT_MS = 25_000
-const LONG_AUDIO_THRESHOLD_SECONDS = 6
-const LONG_AUDIO_REPEAT_DELAY_MS = 2_500
-const LONG_AUDIO_MAX_REPEATS = 2
+const FOLLOW_LATE_SECONDS = 0.2
 const EYE_OPEN_TRANSITION_MS = 100
 const MODEL_LOAD_TIMEOUT_MS = 30_000
 
@@ -67,6 +67,7 @@ export class Live2DRuntimeController {
     this.cue = { kind: 'idle', key: 'idle' }
     this.generation = 0
     this.cueGeneration = 0
+    this.followUp = null
     this.motionTimer = null
     this.autoRetryTimer = null
     this.removeMotionFinishListener = null
@@ -86,6 +87,7 @@ export class Live2DRuntimeController {
   }
 
   updateFrame(mouthOpen, now = Date.now()) {
+    if (this.followUp) this.updateFollowUp()
     this.adapter?.setSpeechActive?.(!this.performanceState || (this.cue?.kind === 'speaking' && !this.cue.silent))
     this.setMouthOpen(mouthOpen)
     if (!this.adapter || !this.eyeTransition) return
@@ -140,6 +142,7 @@ export class Live2DRuntimeController {
       && previousPresentation.target_id !== presentation.target_id
     )
     const generation = ++this.generation
+    this.followUp = null
     this.onStatusChange({ status: 'loading', error: '', retryable: false })
 
     try {
@@ -250,6 +253,7 @@ export class Live2DRuntimeController {
     const unchanged = this.cue?.kind === cue.kind && this.cue?.key === cue.key
     this.cue = cue
     if (unchanged) return
+    this.followUp = null
     if (cue.kind === 'thinking' && this.performanceState && this.performanceTurn === cue.turnId) {
       // 同一回复的分段等待期间保持演出。
       clearTimeout(this.motionTimer)
@@ -273,8 +277,9 @@ export class Live2DRuntimeController {
     await this.applyCue(cue)
   }
 
-  async applyCue(cue, force = false, options = {}) {
+  async applyCue(cue, force = false) {
     if (!this.adapter || !this.presentation || this.destroyed) return
+    this.followUp = null
     if (cue.kind === 'speaking' && this.presentation.version === 'v3' && this.presentation.capabilities?.performance) {
       await this.applyPerformanceCue(cue)
       return
@@ -327,8 +332,8 @@ export class Live2DRuntimeController {
       startedAt,
       finished: false,
       finishedAt: 0,
-      repeatCount: options.repeatCount || 0,
     }
+    this.followUp = planFollowUp(this.presentation, cue, motion, null)
     this.removeMotionFinishListener = this.adapter.onceMotionFinish(() => {
       this.handleMotionFinish(cueGeneration)
     })
@@ -351,24 +356,13 @@ export class Live2DRuntimeController {
       return
     }
     if (motion.kind === 'speaking') {
+      this.scheduleFollowMotion()
       if (this.performanceState) {
         if (this.cue?.kind === 'idle') this.scheduleIdleRecovery(this.cue, motion.finishedAt)
         return
       }
       if (this.cue?.kind !== 'speaking' || this.cue?.key !== motion.key) {
         this.resumeCurrentCue(motion.finishedAt)
-        return
-      }
-      const duration = Number(this.cue.duration) || 0
-      if (
-        duration >= LONG_AUDIO_THRESHOLD_SECONDS
-        && motion.repeatCount < LONG_AUDIO_MAX_REPEATS
-      ) {
-        this.motionTimer = setTimeout(() => {
-          if (this.cue?.kind === 'speaking' && this.cue?.key === motion.key) {
-            this.applyCue(this.cue, true, { repeatCount: motion.repeatCount + 1 })
-          }
-        }, LONG_AUDIO_REPEAT_DELAY_MS)
       }
       return
     }
@@ -441,11 +435,87 @@ export class Live2DRuntimeController {
       expression: expressionOk ? plan.state.expression : previous.expression,
     }
     this.performanceTurn = cue.turnId
+    this.followUp = planFollowUp(this.presentation, cue, null, this.performanceState)
     adapter.setPerformanceExpression?.(Boolean(this.performanceState.expression))
     if (!this.activeMotion) this.activeMotion = { kind: 'speaking', key: cue.key, finished: true, finishedAt: Date.now() }
     // 相同动作继续播放时也更新回调代号，但不重新开始动作。
     this.removeMotionFinishListener?.()
     this.removeMotionFinishListener = this.activeMotion.finished ? null : adapter.onceMotionFinish(() => this.handleMotionFinish(generation))
+  }
+
+  scheduleFollowMotion() {
+    const plan = this.followUp
+    if (!plan?.motion || plan.motionAt !== null) return
+    const position = this.cue.position?.()
+    if (!Number.isFinite(position)) return
+    plan.motionAt = followMotionTime(this.cue.speech.pauses, position)
+    if (plan.motionAt === null) {
+      plan.motion = null
+      if (!plan.expression) this.followUp = null
+    }
+  }
+
+  updateFollowUp() {
+    const plan = this.followUp
+    const cue = this.cue
+    const position = cue.position?.()
+    if (!Number.isFinite(position)) return
+    if (position > cue.speech.latest) {
+      this.followUp = null
+      return
+    }
+    if (this.activeMotion?.finished && plan.motionAt === null) this.scheduleFollowMotion()
+    const faceDue = plan.expression && position >= plan.expressionAt
+    const motionDue = plan.motion && plan.motionAt !== null && position >= plan.motionAt
+    if (!faceDue && !motionDue) return
+
+    // 先消费到期项，避免异步加载期间被下一帧再次触发。卡顿或退到后台后不补演。
+    const expression = faceDue ? plan.expression : null
+    const motion = motionDue ? plan.motion : null
+    if (faceDue) plan.expression = null
+    if (motionDue) plan.motion = null
+    if (!plan.expression && !plan.motion) this.followUp = null
+    const adapter = this.adapter
+    const generation = this.cueGeneration
+    const modelGeneration = this.generation
+    const validAt = (at) => () => {
+      const now = cue.position()
+      return !this.destroyed && this.adapter === adapter && generation === this.cueGeneration
+        && modelGeneration === this.generation && this.cue.key === cue.key && Number.isFinite(now)
+        && now >= at && now <= Math.min(cue.speech.latest, at + FOLLOW_LATE_SECONDS)
+    }
+    if (expression) {
+      const current = validAt(plan.expressionAt)
+      if (current()) adapter.setExpression(expression, current).then(ok => {
+        if (ok && current()) {
+          this.performanceState.expression = expression
+          adapter.setPerformanceExpression?.(true)
+        }
+      }).catch(() => {})
+    }
+    if (motion) {
+      const current = validAt(plan.motionAt)
+      if (current()) this.playFollowMotion(motion, current)
+    }
+  }
+
+  async playFollowMotion(motion, current) {
+    const adapter = this.adapter
+    const { group, index } = motion
+    const started = await adapter.startMotion(group, index, MotionPriority.FORCE, SPEAKING_FADE_IN_MS, true, current)
+      .catch(() => false)
+    if (!started || !current()) return
+    this.resetEyeOpenTransition()
+    if (this.performanceState) {
+      this.performanceState.motion_id = motion.id
+      this.performanceState.motion_file = motion.file
+    } else {
+      const face = this.presentation.capabilities.expressions_by_motion?.[group]?.[index]
+      if (face) adapter.setExpression(face, current).catch(() => false)
+    }
+    const generation = this.cueGeneration
+    this.activeMotion.finished = false
+    this.removeMotionFinishListener = adapter.onceMotionFinish(() => this.handleMotionFinish(generation))
   }
 
   scheduleMotionFromStart(interval, motion, callback) {
@@ -529,6 +599,7 @@ export class Live2DRuntimeController {
   }
 
   replaceAdapter(nextAdapter) {
+    this.followUp = null
     this.cueGeneration += 1
     this.performanceState = null
     this.performanceTurn = null

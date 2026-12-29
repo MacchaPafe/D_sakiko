@@ -4,9 +4,35 @@ import {
   motionCandidatesForCue,
   selectMotion,
   selectSemanticExpression,
+  planFollowUp,
+  followMotionTime,
 } from './cuePolicy'
 
 describe('Live2D cue policy', () => {
+  it('binds the clock to one playback instance and ignores cues on text-only lines', () => {
+    const playingMessage = { id: 'm', speech_cue: { latest: 8, pauses: [[5, 5.4]] } }
+    const readPosition = (id, instance) => id === 'm' && instance === 4 ? 5.4 : null
+    const play = (status, instanceId) => live2dCueFromState({
+      playingMessage, playback: { status, instanceId }, readPosition,
+    })
+    expect(play('playing', 4).position()).toBe(5.4)
+    expect(play('playing', 3).position()).toBeNull()
+    expect(play('presenting', 4).speech).toBeUndefined()
+  })
+
+  it('requires both a quiet gap after the opening and time to hold the pose', () => {
+    expect(followMotionTime([[3, 5], [4, 4.4], [5, 5.4]], 3)).toBe(5.4)
+    expect(followMotionTime([[4, 5.5]], 4)).toBeNull()
+  })
+
+  it('does not repeat the only V2 motion, even with duplicate paths', () => {
+    const cue = { kind: 'speaking', position: () => 0, speech: { pauses: [[4, 5]] } }
+    for (const files of [['a.mtn'], ['a.mtn', './A.mtn']]) {
+      const capabilities = { motion_files_by_group: { happy: files } }
+      expect(planFollowUp({ version: 'v2', capabilities }, cue, { group: 'happy', index: 0 })).toBeNull()
+    }
+  })
+
   it('uses the approved speaking fallback chain', () => {
     expect(motionCandidatesForCue({ kind: 'speaking', emotion: 'sadness' })).toEqual([
       'sadness',

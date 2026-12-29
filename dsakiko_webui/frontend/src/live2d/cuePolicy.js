@@ -11,6 +11,7 @@ export function live2dCueFromState({
   turnId,
   currentChatId,
   playback,
+  readPosition,
   playingMessage,
   cancelledTurnId,
 }) {
@@ -29,6 +30,10 @@ export function live2dCueFromState({
       turnId: playingMessage.turn_id || turnId,
       silent: playback.status === 'presenting',
       duration: Number.isFinite(playback.duration) ? playback.duration : 0,
+      ...(playback.status === 'playing' && playingMessage.speech_cue && readPosition ? {
+        speech: playingMessage.speech_cue,
+        position: () => readPosition(playingMessage.id, playback.instanceId),
+      } : {}),
     }
   }
   if (['paused', 'blocked', 'error'].includes(playback.status)) {
@@ -86,6 +91,45 @@ export function selectSemanticExpression(capabilities, cue) {
   if (Array.isArray(preferred) && preferred.length) return preferred[0]
   const idle = capabilities?.semantic_expressions?.idle
   return Array.isArray(idle) && idle.length ? idle[0] : null
+}
+
+// 后端已按完整音频过滤过早、过晚和过短的停顿。肢体动作还要等实际起手结束。
+export function followMotionTime(pauses, finishedAt) {
+  return pauses.find(([start, end]) => start >= finishedAt + 0.25 && end >= finishedAt + 1.5)?.[1] ?? null
+}
+
+export function planFollowUp(presentation, cue, opening, state, random = Math.random) {
+  if (cue.kind !== 'speaking' || cue.silent || !cue.position || !cue.speech?.pauses?.length) return null
+  const { capabilities, version } = presentation
+  const groups = capabilities.motion_files_by_group
+  let motion = null
+  let expression = null
+  if (version === 'v2' && opening) {
+    const files = groups[opening.group]
+    // 同一动作可能以不同路径写法重复列出，用于增加抽中权重。
+    const paths = files.map(file => file.replaceAll('\\', '/').replace(/(^|\/)\.\//g, '$1').toLowerCase())
+    const indices = paths.map((_, i) => i).filter(i => paths[i] !== paths[opening.index])
+    if (!indices.length) return null
+    const index = indices[Math.floor(random() * indices.length)]
+    motion = { group: opening.group, index }
+  } else if (version === 'v3' && state) {
+    // 续播只采纳明确且可用的资源，不能让起手的情绪回退逻辑重选另一个通道。
+    const next = cue.performance?.follow_up
+    if (!next) return null
+    const catalog = capabilities.performance
+    const variants = catalog.motions?.[next.motion]
+    const file = variants?.C || variants?.['']
+    const group = '__dsakiko_performance__'
+    const index = groups?.[group]?.indexOf(file) ?? -1
+    if (file && file !== state.motion_file && index >= 0) {
+      motion = { group, index, file, id: next.motion }
+    }
+    if (next.expression && next.expression !== state.expression && Object.hasOwn(catalog.expressions || {}, next.expression)) {
+      expression = next.expression
+    }
+  }
+  if (!motion && !expression) return null
+  return { motion, expression, expressionAt: cue.speech.pauses[0][1], motionAt: null }
 }
 
 export function resolvePerformance(catalog, selection, emotion, direction = 'C', current = {}) {

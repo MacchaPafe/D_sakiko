@@ -8,6 +8,8 @@ import sys
 import threading
 import time
 import uuid
+import wave
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +24,31 @@ from .uploads import PendingImageStore
 
 GPT_ROOT = PROJECT_ROOT / "GPT_SoVITS"
 logger = logging.getLogger(__name__)
+
+
+@lru_cache(maxsize=1024)
+def _speech_cue(path: Path, mtime_ns: int, size: int) -> dict[str, Any] | None:
+    """按录音版本缓存停顿，避免会话快照反复解码。所有时间均为相对音频开头的秒数。"""
+    from GPT_SoVITS.runtime.speech_cue import MIN_SECONDS, follow_time, latest_follow_time, speech_pauses
+
+    try:
+        # 历史记录中的短句只读取 WAV 头。
+        with wave.open(str(path), "rb") as wav:
+            if wav.getnframes() < MIN_SECONDS * wav.getframerate():
+                return None
+        duration, gaps = speech_pauses(str(path))
+        first = follow_time(duration, gaps, None)
+        if first is None:
+            return None
+        latest = latest_follow_time(duration, gaps)
+        return {
+            "duration": duration,
+            "latest": latest,
+            "pauses": [[a, b] for a, b in gaps if first <= b <= latest],
+        }
+    except (OSError, EOFError, wave.Error, ValueError, OverflowError):
+        # 非 PCM、旧格式或损坏的录音仍按原方式交给浏览器尝试播放。
+        return None
 
 
 class HeadlessRuntime:
@@ -280,6 +307,7 @@ class HeadlessRuntime:
         meta = self._message_meta(chat)[index]
         role = "user" if message.character_name == "User" else "assistant"
         audio_url = None
+        speech_cue = None
         attachments = []
         if role == "assistant" and message.audio_path and message.audio_path != "NO_AUDIO":
             path = Path(message.audio_path)
@@ -289,6 +317,12 @@ class HeadlessRuntime:
                     audio_url = f"/api/v1/media/{media_id}"
                 except ValueError:
                     logger.warning("WebUI 拒绝提供允许目录之外的历史音频。")
+                else:
+                    try:
+                        stat = path.stat()
+                        speech_cue = _speech_cue(path.resolve(), stat.st_mtime_ns, stat.st_size)
+                    except OSError:
+                        pass  # 历史音频可能已被清理。
         if message.attachments:
             from chat.attachments import resolve_attachment_path
 
@@ -324,6 +358,7 @@ class HeadlessRuntime:
             "emotion": message.emotion.as_string() if role == "assistant" else None,
             "performance": message.performance.as_dict() if role == "assistant" and message.performance else None,
             "audio_url": audio_url,
+            **({"speech_cue": speech_cue} if speech_cue else {}),
             "audio_duration_ms": None,
             "attachments": attachments,
             "status": "ready",
