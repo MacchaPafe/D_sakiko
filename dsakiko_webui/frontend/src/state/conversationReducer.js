@@ -11,6 +11,7 @@ export const initialConversationState = {
   live2dReason: 'snapshot',
   live2dMaskRequest: null,
   messages: [],
+  toolCalls: [],
   phase: 'idle',
   turnId: null,
   background: null,
@@ -110,6 +111,7 @@ export function conversationReducer(state, action) {
             live2dReason: 'snapshot',
             live2dMaskRequest: null,
             messages: event.data.messages,
+            toolCalls: event.data.turn_id ? event.data.tool_calls || [] : [],
             phase: event.data.phase || 'idle',
             turnId: event.data.turn_id || null,
             background: event.data.background,
@@ -134,9 +136,23 @@ export function conversationReducer(state, action) {
           if (event.chat_id !== state.currentChatId) return state
           return {
             ...state,
+            toolCalls: event.turn_id && event.turn_id !== state.turnId ? [] : state.toolCalls,
             phase: event.data.phase,
             turnId: event.turn_id || state.turnId,
           }
+
+        case 'tool_call_started':
+        case 'tool_call_updated': {
+          if (!state.turnId || event.chat_id !== state.currentChatId || event.turn_id !== state.turnId) return state
+          const call = event.data
+          const index = state.toolCalls.findIndex(item => item.tool_call_id === call.tool_call_id)
+          if (index < 0) return { ...state, toolCalls: [...state.toolCalls, call] }
+          // 重连快照可能比排队中的开始事件更新。
+          if (call.status === 'running' || state.toolCalls[index].status === call.status) return state
+          const toolCalls = [...state.toolCalls]
+          toolCalls[index] = call
+          return { ...state, toolCalls }
+        }
 
         case 'assistant_segment_ready':
           if (event.chat_id !== state.currentChatId) return state
@@ -147,8 +163,10 @@ export function conversationReducer(state, action) {
 
         case 'assistant_turn_complete':
           if (event.chat_id !== state.currentChatId) return state
+          if (event.turn_id && state.turnId && event.turn_id !== state.turnId) return state
           return {
             ...state,
+            toolCalls: [],
             phase: 'idle',
             turnId: null,
           }
@@ -182,6 +200,7 @@ export function conversationReducer(state, action) {
             ...state,
             pendingChatId: null,
             phase: endsCurrentTurn ? 'idle' : state.phase,
+            toolCalls: endsCurrentTurn ? [] : state.toolCalls,
             turnId: endsCurrentTurn ? null : state.turnId,
             error: event.data.error || event.data,
           }

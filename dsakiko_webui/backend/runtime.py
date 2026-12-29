@@ -78,6 +78,7 @@ class HeadlessRuntime:
         self.phase = "idle"
         self.active_chat_id: str | None = None
         self.active_turn_id: str | None = None
+        self._active_tools: dict[str, dict[str, str]] = {}
         self._lock = threading.RLock()
         self.events: queue.Queue[dict[str, Any]] = queue.Queue()
         self._stopping = threading.Event()
@@ -422,6 +423,7 @@ class HeadlessRuntime:
                 "messages": [self._serialize_message(chat, index) for index in range(len(chat.message_list))],
                 "phase": self.phase,
                 "turn_id": self.active_turn_id,
+                "tool_calls": list(self._active_tools.values()) if chat.chat_id == self.active_chat_id else [],
                 "background": self.assets.current_background(),
                 "backgrounds": self.assets.backgrounds,
             }
@@ -790,6 +792,7 @@ class HeadlessRuntime:
         self.phase = "thinking"
         self.active_chat_id = chat_id
         self.active_turn_id = turn_id
+        self._active_tools.clear()
         self.command_queue.put({
             "type": "send_message",
             "chat_id": chat_id,
@@ -880,6 +883,31 @@ class HeadlessRuntime:
             "data": data,
         }
 
+    def _forward_tool_event(self, raw: dict[str, Any]) -> None:
+        """仅转发本轮展示需要的字段。重连从快照恢复，不读取历史工具详情。"""
+        call_id = raw.get("tool_call_id")
+        if not isinstance(call_id, str) or not call_id:
+            return
+        with self._lock:
+            if (not self.active_turn_id or raw.get("chat_id") != self.active_chat_id
+                    or raw.get("turn_id") != self.active_turn_id):
+                return
+            status = raw.get("status")
+            if status == "completed" and raw.get("ok") is False:
+                status = "failed"
+            if status not in ("running", "completed", "failed", "interrupted"):
+                return
+            previous = self._active_tools.get(call_id)
+            if previous and (status == "running" or previous["status"] == status):
+                return
+            item = {
+                "tool_call_id": call_id,
+                "tool_name": str(raw.get("tool_name") or "unknown"),
+                "status": status,
+            }
+            self._active_tools[call_id] = item
+            self.events.put(self._local_event(raw["type"], item, self.active_chat_id, self.active_turn_id))
+
     def _forward_dp_events(self) -> None:
         while not self._stopping.is_set():
             raw = self.dp_event_queue.get()
@@ -888,7 +916,9 @@ class HeadlessRuntime:
             event_type = raw.get("type")
             chat_id = str(raw.get("chat_id") or "") or None
             turn_id = str(raw.get("turn_id") or "") or None
-            if event_type == "assistant_turn_phase":
+            if event_type in ("tool_call_started", "tool_call_updated"):
+                self._forward_tool_event(raw)
+            elif event_type == "assistant_turn_phase":
                 phase = "thinking" if raw.get("phase") == "llm" else str(raw.get("phase") or "thinking")
                 if phase == "thinking" and self.phase == "thinking":
                     continue
@@ -1210,6 +1240,7 @@ class HeadlessRuntime:
                 self.phase = "idle"
                 self.active_chat_id = None
                 self.active_turn_id = None
+                self._active_tools.clear()
             if chat_id and turn_id:
                 self.dp_chat.clear_cancelled_turn(chat_id, turn_id)
             self.chat_manager.save()

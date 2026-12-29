@@ -6,6 +6,7 @@ import { IconButton } from '../components/IconButton'
 import { LanguageSwitcher } from '../components/LanguageSwitcher'
 import { MessageComposer } from '../components/MessageComposer'
 import { PlaybackButton } from '../components/PlaybackButton'
+import { ToolActivity } from '../components/ToolActivity'
 
 function visibleText(message, displayLanguage) {
   if (displayLanguage === 'translation' && message.translation) return message.translation
@@ -14,6 +15,7 @@ function visibleText(message, displayLanguage) {
 
 export function ChatView({ state, actions, audio }) {
   const listRef = useRef(null)
+  const nearBottom = useRef(true)
   const hasTranslation = useMemo(
     () => state.messages.some((message) => message.role === 'assistant' && message.translation),
     [state.messages],
@@ -40,6 +42,7 @@ export function ChatView({ state, actions, audio }) {
     const list = listRef.current
     if (!list) return
     list.scrollTop = list.scrollHeight
+    nearBottom.current = true
   }, [state.currentChatId])
 
   useEffect(() => {
@@ -47,6 +50,12 @@ export function ChatView({ state, actions, audio }) {
     if (!list) return
     list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' })
   }, [state.messages, state.phase])
+
+  // 工具状态比消息更新得更频繁，仅在用户停留于底部时跟随卡片增高。
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (list && nearBottom.current && state.toolCalls?.length) list.scrollTop = list.scrollHeight
+  }, [state.toolCalls])
 
   return (
     <section
@@ -61,7 +70,7 @@ export function ChatView({ state, actions, audio }) {
         <div className="chat-header__identity">
           <strong>{state.character?.name || '加载中'}</strong>
           <span className="online-state">
-            <i />{showTypingStatus ? '对方正在输入...' : '在线'}
+            <i />{showTypingStatus && !state.toolCalls?.length ? '对方正在输入...' : '在线'}
           </span>
         </div>
         <div className="chat-header__actions">
@@ -76,7 +85,10 @@ export function ChatView({ state, actions, audio }) {
         </div>
       </header>
 
-      <div ref={listRef} className="message-list" aria-live="polite">
+      <div ref={listRef} className="message-list" aria-live="polite"
+        onScroll={({ currentTarget: list }) => {
+          nearBottom.current = list.scrollHeight - list.clientHeight - list.scrollTop < 48
+        }}>
         {state.messages.length > 0 && <p className="message-time">最近消息</p>}
         {state.messages.map((message) => {
           const isPlaying = (
@@ -122,6 +134,7 @@ export function ChatView({ state, actions, audio }) {
             </div>
           )
         })}
+        {busy && <ToolActivity key={state.turnId} calls={state.toolCalls} />}
       </div>
 
       <MessageComposer

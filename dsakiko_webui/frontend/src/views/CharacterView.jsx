@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react'
 import { IconButton } from '../components/IconButton'
 import { MessageComposer } from '../components/MessageComposer'
 import { PlaybackButton } from '../components/PlaybackButton'
+import { ToolActivity } from '../components/ToolActivity'
 import { Live2DStage } from '../live2d/Live2DStage'
 import { Live2DModelSheet } from '../live2d/Live2DModelSheet'
 
@@ -78,7 +79,8 @@ export function CharacterView({ state, actions, audio, active, live2dCue }) {
       </header>
 
       <div className="character-bottom">
-        {(displayedMessage || busy) && (
+        {busy && <ToolActivity key={state.turnId} calls={state.toolCalls} compact />}
+        {(displayedMessage || (busy && !state.toolCalls?.length)) && (
           <section
             className={`dialogue-overlay ${expanded ? 'is-expanded' : ''}`}
             aria-live="polite"
