@@ -23,10 +23,10 @@ class LaunchEntry:
 ENTRIES = (
     LaunchEntry("desktop", "桌面端", "与角色聊天，显示桌面 Live2D。", "GPT_SoVITS/main2.py", "CHAT", "聊天与演出"),
     LaunchEntry("webui", "WebUI（手机端）", "打开配对页面，用手机或浏览器连接。", "dsakiko_webui/backend/main.py", "PHONE", "聊天与演出"),
-    LaunchEntry("theater", "小剧场模式", "让多个角色一起参与对话与演出。", "GPT_SoVITS/multi_char_main.py", "PEOPLE", "聊天与演出"),
+    LaunchEntry("theater", "小剧场模式", "让多个角色一起参与对话与演出。一键生成带动作编排的剧本与配音。", "GPT_SoVITS/multi_char_main.py", "PEOPLE", "聊天与演出"),
     LaunchEntry("config", "启动参数配置", "管理角色、API、语音合成与个性化设置。", "GPT_SoVITS/dsakiko_configuration.py", "SETTING", "配置与模型"),
     LaunchEntry("downloader", "Live2D 模型下载器", "为已有角色添加服装，或下载新角色模型。", "GPT_SoVITS/live2d_downloader_ui.py", "DOWNLOAD", "配置与模型"),
-    LaunchEntry("editor", "动作组编辑器", "预览 Live2D 动作，编辑角色动作组。", "GPT_SoVITS/live2d_viewer.py", "EDIT", "配置与模型"),
+    LaunchEntry("editor", "动作组编辑器", "预览 Live2D 动作，编辑角色动作组。也可以自定义捏表情。", "GPT_SoVITS/live2d_viewer.py", "EDIT", "配置与模型"),
     LaunchEntry("update", "手动更新", "选择已解压的官方更新包。", "tools/apply_update_patch.py", "UPDATE", "程序维护"),
 )
 ENTRY_BY_KEY = {entry.key: entry for entry in ENTRIES}

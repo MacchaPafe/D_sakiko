@@ -14,9 +14,9 @@ from PyQt5.QtWidgets import (
 from launcher_actions import ENTRY_BY_KEY, LauncherProcesses, preferred_font
 
 MODES = {
-    "desktop": ("桌面端&桌宠", "桌面助手伙伴，随时语音聊天", "启动"),
-    "webui": ("WebUI", "扫码即用，手机上也能聊天", "启动"),
-    "theater": ("小剧场模式", "一键生成剧本与配音，自由编排角色间的剧情演出", "启动"),
+    "desktop": ("桌面端&桌宠", "语音互动、长期记忆、联网搜索与工具调用，角色成为桌面伙伴", "启动"),
+    "webui": ("移动端WebUI", "扫码即用，手机上也能聊天", "启动"),
+    "theater": ("AI 小剧场", "AI 创作多角色剧本与配音，自由编排动作、表情与场景转场", "启动"),
 }
 
 class LogoLabel(QLabel):
