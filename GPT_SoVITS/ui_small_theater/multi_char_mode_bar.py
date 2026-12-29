@@ -52,26 +52,25 @@ class SceneModeBar(QFrame):
         self.update_selection(False)
 
 
-class SubtitleModeBar(SceneModeBar):
-    """主聊天和小剧场共用字幕滑块，各自保存显示偏好。"""
+class ModeChoiceBar(SceneModeBar):
+    """按给定选项创建带主题色和滑动选中背景的分段控件。"""
 
-    def __init__(self, selected, font, text_color="#7799CC", *, palette=None):
+    def __init__(self, choices, selected, font, text_color="#7799CC", *, palette=None):
         super().__init__(QButtonGroup())
         self.group.setParent(self)
         self.setFont(font)
         self.setObjectName("multiCharSubtitleModes")
         self.buttons = {}
-        for label, mode in (("仅原文", "original"), ("仅翻译", "translation"), ("原文与翻译", "both")):
+        for label, mode in choices:
             button = QToolButton()
             button.setObjectName("multiCharSubtitleMode")
             button.setText(label)
             button.setCheckable(True)
             button.setCursor(Qt.PointingHandCursor)
-            button.setProperty("subtitleMode", mode)
             self.group.addButton(button)
             self.buttons[mode] = button
             self.layout().addWidget(button)
-        self.buttons.get(selected, self.buttons["both"]).setChecked(True)
+        self.buttons[selected].setChecked(True)
         self.apply_theme(palette, text_color)
 
     def apply_theme(self, palette, text_color=None):
@@ -80,3 +79,14 @@ class SubtitleModeBar(SceneModeBar):
         style = mode_bar_stylesheet(self.font().pixelSize(), text_color=text_color, palette=palette)
         self.setStyleSheet(style)
         self.highlight.setStyleSheet(style)
+
+
+class SubtitleModeBar(ModeChoiceBar):
+    """主聊天和小剧场共用字幕滑块，各自保存显示偏好。"""
+
+    def __init__(self, selected, font, text_color="#7799CC", *, palette=None):
+        choices = (("仅原文", "original"), ("仅翻译", "translation"), ("原文与翻译", "both"))
+        super().__init__(choices, selected if selected in ("original", "translation") else "both",
+                         font, text_color, palette=palette)
+        for mode, button in self.buttons.items():
+            button.setProperty("subtitleMode", mode)

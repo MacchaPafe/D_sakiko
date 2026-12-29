@@ -106,11 +106,14 @@ class ResponsiveButtonLayout(QLayout):
 class ScrollableDialog(QDialog):
     """使用原生滚动区域承载长内容，并将弹窗限制在当前屏幕工作区内。"""
 
-    def __init__(self, parent: QWidget | None = None, *, preferred_size: QSize) -> None:
-        """创建可滚动内容区和独立底部操作区。"""
+    def __init__(self, parent: QWidget | None = None, *, preferred_size: QSize | None = None) -> None:
+        """默认按所在屏幕逻辑高度的一半设置高度，显示时再限制在工作区内。"""
         super().__init__(parent)
         self._screen: QScreen | None = None
         self._placed = False
+        if preferred_size is None:
+            screen = QWidget.screen(parent) if parent is not None else QWidget.screen(self)
+            preferred_size = QSize(420, screen.geometry().height() // 2)
         self.resize(preferred_size)
         self.setSizeGripEnabled(True)
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)

@@ -344,8 +344,6 @@ class ApiUsageButton(QToolButton):
         if self._dialog is None:
             self._dialog = QDialog(self)
             self._dialog.setWindowTitle("当前 API 额度")
-            self._dialog.resize(430, 400)
-            self._dialog.setMinimumWidth(340)
             layout = QVBoxLayout(self._dialog)
             layout.setContentsMargins(24, 22, 24, 20)
             layout.setSpacing(16)
@@ -390,6 +388,14 @@ class ApiUsageButton(QToolButton):
             layout.addLayout(row)
             self.set_theme_palette(self._palette)
         self.update_snapshot(self.controller.snapshot)
+        if not self._dialog.isVisible():
+            # 按 Qt 逻辑 DPI 适配点字号，避免高分屏下重复乘设备像素比。
+            scale = self.logicalDpiY() / 96
+            area = self.screen().availableGeometry()
+            compact = self.controller.target.shared or self.controller.target.unsupported_reason
+            self._dialog.resize(min(round(430 * scale), round(area.width() * .95)),
+                                min(round((250 if compact else 400) * scale), round(area.height() * .9)))
+            self._dialog.setMinimumWidth(min(round(340 * scale), round(area.width() * .95)))
         self._dialog.show()
         self._dialog.raise_()
         snapshot = self.controller.snapshot

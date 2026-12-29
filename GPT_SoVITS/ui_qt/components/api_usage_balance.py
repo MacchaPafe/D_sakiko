@@ -97,13 +97,12 @@ class UsageBalanceView(QWidget):
         self.cards_layout = QVBoxLayout()
         self.cards_layout.setSpacing(12)
         layout.addLayout(self.cards_layout)
-        self.empty = balance_label("正在获取账户额度…", "secondary", self)
+        self.empty = balance_label("正在获取账户额度…", "empty", self)
         self.empty.setAlignment(Qt.AlignCenter)
-        self.empty.setMinimumHeight(100)
-        layout.addWidget(self.empty)
+        layout.addWidget(self.empty, 1)
         self.updated = balance_label("", "timestamp", self)
         layout.addWidget(self.updated)
-        layout.addStretch(1)
+        layout.addStretch()
         self.set_theme_palette(derive_theme_palette(DEFAULT_CHARACTER_THEME_SEED))
 
     def set_theme_palette(self, palette: ThemePalette) -> None:
@@ -113,10 +112,11 @@ class UsageBalanceView(QWidget):
             QFrame#usageBalanceCard {{ background: {palette.surface}; border: 1px solid {palette.border_subtle}; border-radius: 14px; }}
             QLabel {{ background: transparent; border: none; color: {palette.text_primary}; padding: 0; }}
             QLabel[usageRole="amount"] {{ color: {palette.text_accent}; }}
-            QLabel[usageRole="caption"], QLabel[usageRole="secondary"], QLabel[usageRole="unit"] {{ color: {palette.text_secondary}; font-size: 13px; }}
-            QLabel[usageRole="bonus"] {{ color: {palette.text_accent}; font-size: 14px; }}
-            QLabel[usageRole="timestamp"] {{ color: {palette.text_secondary}; font-size: 11px; }}
-            QLabel[usageRole="notice"] {{ color: {palette.text_primary}; font-size: 13px; }}
+            QLabel[usageRole="empty"] {{ color: {palette.text_secondary}; font-size: 12pt; }}
+            QLabel[usageRole="caption"], QLabel[usageRole="secondary"], QLabel[usageRole="unit"] {{ color: {palette.text_secondary}; font-size: 10pt; }}
+            QLabel[usageRole="bonus"] {{ color: {palette.text_accent}; font-size: 11pt; }}
+            QLabel[usageRole="timestamp"] {{ color: {palette.text_secondary}; font-size: 9pt; }}
+            QLabel[usageRole="notice"] {{ color: {palette.text_primary}; font-size: 10pt; }}
         """)
 
     def set_snapshot(self, snapshot: UsageSnapshot) -> None:

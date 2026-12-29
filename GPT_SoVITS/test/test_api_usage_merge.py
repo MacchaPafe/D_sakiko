@@ -146,6 +146,8 @@ def test_subscription_usage_dialog_links_to_official_page(
         assert button._subscription_help.toolTip() == CHATGPT_USAGE_NOTICE
         assert button._refresh.isHidden()
         assert not button._balance_view.cards
+        assert button._balance_view.empty.font().pointSizeF() == 12
+        assert button._manage_usage.width() >= button._manage_usage.sizeHint().width()
         button._manage_usage.click()
         assert open_url.call_count == 1
         assert open_url.call_args.args[0].toString() == "https://chatgpt.com/settings/usage"

@@ -4,6 +4,7 @@ import os
 import sys
 import unittest
 from pathlib import Path
+from queue import Queue
 from typing import cast
 from unittest.mock import Mock, patch
 
@@ -28,6 +29,15 @@ class SettingsParent(QWidget):
         super().__init__()
         self.current_character = Mock(live2d_json="model.json")
         self.current_character.has_valid_voice_model.return_value = False
+        self.is_display_text_value = Mock(value=True)
+        self.is_ch = False
+        self.current_chat_id = "chat"
+        self.qt2dp_queue = Queue()
+        self.change_char_queue = Queue()
+        self.QT_message_queue = Queue()
+        self.is_chat_busy = Mock(return_value=False)
+        self.talk_speed_reset = Mock()
+        self.pause_second_reset = Mock()
         self.commands: list[tuple[str, str]] = []
 
     def run_input_command_text(self, command: str, source: str) -> None:
@@ -36,10 +46,11 @@ class SettingsParent(QWidget):
 
     def toggle_live2d_text_display(self) -> None:
         """提供不启动渲染器的文本显隐接口。"""
+        self.is_display_text_value.value = not self.is_display_text_value.value
 
-    def get_current_l2d_fps(self) -> int:
-        """返回测试帧率。"""
-        return 30
+    get_current_l2d_fps = ChatGUI.get_current_l2d_fps
+    set_l2d_fps = ChatGUI.set_l2d_fps
+    set_reply_language = ChatGUI.set_reply_language
 
     def _create_sakiko_mask_menu(self) -> QMenu:
         """提供真实的原生菜单供按钮挂接。"""
@@ -91,6 +102,22 @@ class ScrollableDialogTests(unittest.TestCase):
                 self.assertGreaterEqual(button.width(), button.minimumSizeHint().width())
                 self.assertGreaterEqual(button.height(), button.minimumSizeHint().height())
 
+    def test_default_height_uses_half_screen_width(self) -> None:
+        """两种窗口按完整屏宽确定初始高度，超宽屏仍为任务栏和边框留出空间。"""
+        parent = SettingsParent()
+        self.addCleanup(parent.close)
+        for width in (1600, 3440):
+            area = QRect(0, 0, width, 1000)
+            with patch.object(QScreen, "geometry", return_value=QRect(0, 0, width, 1080)), \
+                    patch.object(QScreen, "availableGeometry", return_value=area):
+                for dialog in (self.make_more_dialog(), SettingWindow(cast(ChatGUI, parent), "#7799CC", Mock())):
+                    self.addCleanup(dialog.close)
+                    dialog.show()
+                    QTest.qWait(30)
+                    self.assertEqual(dialog.height(), min(width // 2, dialog.maximumHeight()))
+                    self.assertTrue(area.contains(dialog.frameGeometry()))
+                    dialog.close()
+
     def test_more_functions_scroll_without_exit(self) -> None:
         """全部功能可以滚动访问，退出入口已移至主工具栏。"""
         dialog = self.make_more_dialog()
@@ -107,9 +134,81 @@ class ScrollableDialogTests(unittest.TestCase):
         self.show_dialog(dialog)
         self.assert_buttons_reachable(dialog)
         self.assertFalse(dialog.change_reference_audio_btn.isEnabled())
+        self.assertFalse(dialog.voice_modes.isEnabled())
+        self.assertTrue(dialog.voice_modes.buttons[False].isChecked())
         dialog.scroll_area.ensureWidgetVisible(dialog.convert_sakiko_state_btn)
         QTest.mouseClick(dialog.convert_sakiko_state_btn, Qt.LeftButton)
         self.assertEqual(parent.commands, [("conv", "setting_button")])
+
+    def test_language_fps_and_clear_order(self) -> None:
+        """语言和帧率可直接点选，忙碌时回退，清空记录仍走原确认命令。"""
+        parent = SettingsParent()
+        self.addCleanup(parent.close)
+        dialog = SettingWindow(cast(ChatGUI, parent), "#7799CC", Mock())
+        self.show_dialog(dialog)
+        rows = [*dialog.mode_bars, dialog.clear_history_btn]
+        for first, second in zip(rows, rows[1:]):
+            self.assertLess(first.geometry().bottom(), second.y())
+        self.assertEqual(len({bar.width() for bar in dialog.mode_bars}), 1)
+        for index, bar in enumerate(dialog.mode_bars):
+            group = bar.parentWidget()
+            label = group.layout().itemAt(index).layout().itemAt(0).widget()
+            self.assertLess(label.geometry().bottom(), bar.y())
+            self.assertLessEqual(abs(bar.geometry().center().x() - group.rect().center().x()), 1)
+            self.assertEqual(bar.highlight.geometry(), bar.group.checkedButton().geometry())
+        language = dialog.language_modes
+        self.assertEqual(language.group.checkedButton().text(), "日文+翻译")
+        language.buttons[True].click()
+        self.assertEqual(parent.qt2dp_queue.get_nowait(), {"type": "toggle_language", "chat_id": "chat"})
+        language.buttons[True].click()
+        parent.is_chat_busy.return_value = True
+        language.buttons[False].click()
+        self.assertTrue(language.buttons[True].isChecked())
+        self.assertTrue(parent.qt2dp_queue.empty())
+        parent.talk_speed_reset.assert_called_once()
+        parent.pause_second_reset.assert_called_once()
+        fps = dialog.fps_modes
+        self.assertTrue(fps.buttons[60].isChecked())
+        for value in (30, 120):
+            fps.buttons[value].click()
+            fps.buttons[value].click()
+            self.assertEqual(parent.change_char_queue.get_nowait(), {"type": "switch_l2d_fps", "fps": value})
+            self.assertTrue(parent.change_char_queue.empty())
+        ChatGUI.switch_l2d_fps(parent)
+        self.assertEqual(parent.get_current_l2d_fps(), 30)
+        dialog.clear_history_btn.click()
+        self.assertEqual(parent.commands, [("clr", "setting_button")])
+
+    def test_voice_and_subtitle_switches(self) -> None:
+        """两项开关共用字幕滑块样式，独立更新，不反转重复选择。"""
+        parent = SettingsParent()
+        self.addCleanup(parent.close)
+        parent.current_character.has_valid_voice_model.return_value = True
+        with patch("qtUI.d_sakiko_config") as config:
+            config.voice_output_enabled.value = True
+            config.live2d_subtitle_mode.value = "translation"
+            config.set.side_effect = lambda item, value: setattr(item, "value", value)
+            dialog = SettingWindow(cast(ChatGUI, parent), "#7799CC", Mock())
+            self.show_dialog(dialog)
+            voice, display = dialog.voice_modes, dialog.display_modes
+            self.assertLess(voice.y(), dialog.fps_modes.y())
+            self.assertLess(dialog.fps_modes.y(), display.y())
+            self.assertLess(display.y(), dialog.subtitle_modes.y())
+            for bar in (voice, display):
+                self.assertEqual(bar.styleSheet(), dialog.subtitle_modes.styleSheet())
+                self.assertTrue(bar.buttons[True].isChecked())
+                bar.buttons[True].click()
+                bar.buttons[False].click()
+                bar.buttons[False].click()
+                self.assertEqual(bar.animation.endValue(), bar.buttons[False].geometry())
+            config.set.assert_called_once_with(config.voice_output_enabled, False)
+            self.assertFalse(parent.is_display_text_value.value)
+            self.assertTrue(dialog.subtitle_modes.buttons["translation"].isChecked())
+            display.buttons[True].click()
+            self.assertTrue(parent.is_display_text_value.value)
+            config.voice_output_enabled.value = True
+            config.voice_output_enabled.valueChanged.connect.call_args.args[0]()
+            self.assertTrue(voice.buttons[True].isChecked())
 
     def test_live2d_subtitle_mode_is_saved_and_sent_only_on_change(self) -> None:
         parent = SettingsParent()
@@ -123,7 +222,7 @@ class ScrollableDialogTests(unittest.TestCase):
             self.assertEqual(bar.group.checkedButton().text(), "原文与翻译")
             self.assertEqual([button.text() for button in bar.buttons.values()],
                              ["仅原文", "仅翻译", "原文与翻译"])
-            self.assertGreater(bar.y(), dialog.change_l2d_fps_btn.geometry().bottom())
+            self.assertGreater(bar.y(), dialog.fps_modes.geometry().bottom())
             self.assertEqual(bar.highlight.geometry(), bar.buttons["both"].geometry())
             highlight = bar.highlight.grab().toImage()
             self.assertEqual(highlight.pixelColor(highlight.rect().center()).name(), "#ffffff")

@@ -139,6 +139,9 @@ def test_button_popup_zero_unknown_stale_and_plain_text(controller):
     assert "上次成功" in button._balance_view.updated.text()
     assert button._balance_view.cards[0].amount.textFormat() == Qt.PlainText
     from PyQt5.QtWidgets import QLabel
+    # 明细和状态统一使用随逻辑 DPI 缩放的点字号，避免高分屏上固定像素文字过小。
+    assert all(label.font().pointSizeF() > 0 for label in button._balance_view.findChildren(QLabel)
+               if label.property("usageRole"))
     assert any(label.text() == "<b>not HTML</b>" and label.textFormat() == Qt.PlainText
                for label in button._balance_view.findChildren(QLabel))
     unknown = snapshot_text(UsageSnapshot("success", entries=(UsageEntry(),)))

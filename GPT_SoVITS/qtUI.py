@@ -213,7 +213,7 @@ class MoreFunctionWindow(ScrollableDialog):
         parent: QWidget | None = None,
     ) -> None:
         """创建可滚动的功能分组。"""
-        super().__init__(parent, preferred_size=QSize(420, 720))
+        super().__init__(parent)
         self.setWindowTitle("更多功能...")
         layout = self.content_layout
 
@@ -630,20 +630,19 @@ class LotteryDialog(QDialog):
         self.animation_timer.start(50)
 
 
+LIVE2D_FPS_OPTIONS = (30, 60, 120)
+
+
 class SettingWindow(ScrollableDialog):
     """在可滚动分组中提供聊天与角色设置。"""
 
     def __init__(self, parent_window: ChatGUI, color: str, audio_gen_module: AudioGenerate) -> None:
         """沿用父窗口所在屏幕，并为角色状态按钮提供自适应排列。"""
-        super().__init__(parent_window, preferred_size=QSize(420, 640))
+        super().__init__(parent_window)
         self.parent_window:ChatGUI=parent_window
         self.audio_gen_module=audio_gen_module
         self.setWindowTitle('设置')
         self.setWindowFlags(self.windowFlags() & ~Qt.WindowContextHelpButtonHint)
-        self.change_lan_btn=QPushButton("切换语言")
-        self.change_lan_btn.clicked.connect(self.change_lan)
-        self.switch_voice_btn=QPushButton("开启/关闭语音合成")
-        self.switch_voice_btn.clicked.connect(self.switch_voice)
         self.clear_history_btn=QPushButton("清空聊天记录")
         self.clear_history_btn.clicked.connect(self.clear_history_msg)
         self.change_theme_color_btn=QPushButton("更改主题配色")
@@ -651,38 +650,66 @@ class SettingWindow(ScrollableDialog):
         self.change_reference_audio_btn=QPushButton("配置参考音频")
         self.change_reference_audio_btn.clicked.connect(self.open_change_ref_audio_window)
         current_chara:CharacterAttributes=self.parent_window.current_character
-        if not current_chara.has_valid_voice_model():
-            self.change_reference_audio_btn.setEnabled(False)
-        self.switch_live2d_text_btn=QPushButton("开启/关闭Live2D界面文本显示")
-        self.switch_live2d_text_btn.clicked.connect(self.parent_window.toggle_live2d_text_display)
+        has_voice = current_chara.has_valid_voice_model()
+        self.change_reference_audio_btn.setEnabled(has_voice)
         self.edit_l2d_layout_btn=QPushButton("调整Live2D位置/大小")
         self.edit_l2d_layout_btn.clicked.connect(self.edit_live2d_layout)
         if not current_chara.live2d_json:
             self.edit_l2d_layout_btn.setEnabled(False)
-        self.change_l2d_fps_btn=QPushButton(f"Live2D渲染帧率：{self.parent_window.get_current_l2d_fps()}")
-        self.change_l2d_fps_btn.clicked.connect(self.change_l2d_fps)
         self.convert_sakiko_state_btn=QPushButton("黑/白祥")
         self.convert_sakiko_state_btn.clicked.connect(self.convert_sakiko_state)
         self.sakiko_mask_btn=QPushButton("面具")
         self.sakiko_mask_btn.setMenu(self.parent_window._create_sakiko_mask_menu())
-        setting_layout=QGridLayout()
-        setting_layout.addWidget(self.change_lan_btn,0,0,1,2)
-        setting_layout.addWidget(self.clear_history_btn,1,0,1,2)
-        setting_layout.addWidget(self.switch_voice_btn,2,0,1,2)
-        setting_layout.addWidget(self.switch_live2d_text_btn,3,0,1,2)
-        setting_layout.addWidget(self.change_l2d_fps_btn,4,0,1,2)
-        from ui_small_theater.multi_char_mode_bar import SubtitleModeBar
+        setting_layout = QVBoxLayout()
+        from ui_small_theater.multi_char_mode_bar import ModeChoiceBar, SubtitleModeBar
         from ui_small_theater.multi_char_style import editor_font
         font = editor_font(parent_window)
         palette = derive_theme_palette(color)
+        self.language_modes = ModeChoiceBar((("中文", True), ("日文+翻译", False)), parent_window.is_ch,
+                                            font, palette=palette)
+        self.language_modes.group.buttonClicked.connect(self.change_lan)
+        self.fps_modes = ModeChoiceBar([(str(fps), fps) for fps in LIVE2D_FPS_OPTIONS],
+                                       parent_window.get_current_l2d_fps(), font, palette=palette)
+        for fps, button in self.fps_modes.buttons.items():
+            button.clicked.connect(lambda checked, value=fps: parent_window.set_l2d_fps(value))
+        choices = (("开启", True), ("关闭", False))
+        self.voice_modes = ModeChoiceBar(choices, has_voice and bool(d_sakiko_config.voice_output_enabled.value),
+                                         font, palette=palette)
+        if has_voice:
+            self.voice_modes.group.buttonClicked.connect(self.change_voice_output)
+            d_sakiko_config.voice_output_enabled.valueChanged.connect(self.sync_voice_output)
+        else:
+            self.voice_modes.setEnabled(False)
+            self.voice_modes.setToolTip("当前角色未配置可用的语音模型或参考音频。")
+        self.display_modes = ModeChoiceBar(choices, bool(parent_window.is_display_text_value.value),
+                                           font, palette=palette)
+        self.display_modes.group.buttonClicked.connect(self.change_subtitle_display)
         self.subtitle_modes = SubtitleModeBar(d_sakiko_config.live2d_subtitle_mode.value, font, palette=palette)
         self.subtitle_modes.setToolTip("选择仅翻译时，没有译文的台词仍显示原文。")
         self.subtitle_modes.group.buttonClicked.connect(self.change_subtitle_mode)
-        subtitle_layout = ResponsiveButtonLayout()
-        subtitle_layout.setSpacing(max(8, round(font.pixelSize() * 0.6)))
-        subtitle_layout.addWidget(QLabel("Live2D 字幕内容"))
-        subtitle_layout.addWidget(self.subtitle_modes)
-        setting_layout.addLayout(subtitle_layout,5,0,1,2)
+        options = (
+            (QLabel("回复语言", self), self.language_modes),
+            (QLabel("语音合成功能", self), self.voice_modes),
+            (QLabel("Live2D渲染帧率", self), self.fps_modes),
+            (QLabel("Live2D字幕显示", self), self.display_modes),
+            (QLabel("Live2D 字幕内容", self), self.subtitle_modes),
+        )
+        self.mode_bars = [bar for _, bar in options]
+        # 以最长一组为准，统一轨道宽度，并将多余空间分给各选项。
+        bar_width = max(bar.sizeHint().width() for bar in self.mode_bars)
+        setting_layout.setSpacing(round(font.pixelSize() * .65))
+        for label, bar in options:
+            row = QVBoxLayout()
+            row.setSpacing(4)
+            label.setStyleSheet("background: transparent; border: none; padding: 0;")
+            bar.setAccessibleName(label.text())
+            bar.setFixedWidth(bar_width)
+            for button in bar.buttons.values():
+                button.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+            row.addWidget(label)
+            row.addWidget(bar, 0, Qt.AlignHCenter)
+            setting_layout.addLayout(row)
+        setting_layout.addWidget(self.clear_history_btn)
         setting_group=QGroupBox("常用设置")
         setting_group.setLayout(setting_layout)
         setting_layout_2=QGridLayout()
@@ -704,6 +731,22 @@ class SettingWindow(ScrollableDialog):
         self.current_color=color
         self.setStyleSheet(build_dialog_theme_stylesheet(palette))
 
+    def change_voice_output(self, button: QToolButton) -> None:
+        """直接写入与 /v 共用的语音偏好，由桌面控制器同步合成状态。"""
+        enabled = button is self.voice_modes.buttons[True]
+        if enabled != d_sakiko_config.voice_output_enabled.value:
+            d_sakiko_config.set(d_sakiko_config.voice_output_enabled, enabled)
+
+    def sync_voice_output(self) -> None:
+        """跟随其他入口对语音偏好的修改，不再次触发点击。"""
+        self.voice_modes.buttons[bool(d_sakiko_config.voice_output_enabled.value)].setChecked(True)
+
+    def change_subtitle_display(self, button: QToolButton) -> None:
+        """切换当前 Live2D 窗口的字幕显隐，保留字幕内容偏好。"""
+        enabled = button is self.display_modes.buttons[True]
+        if enabled != bool(self.parent_window.is_display_text_value.value):
+            self.parent_window.toggle_live2d_text_display()
+
     def change_subtitle_mode(self, button: QToolButton) -> None:
         """仅切换 Live2D 字幕内容，不修改文字显隐或聊天记录。"""
         mode = button.property("subtitleMode")
@@ -713,16 +756,17 @@ class SettingWindow(ScrollableDialog):
         if self.parent_window.change_char_queue is not None:
             self.parent_window.change_char_queue.put({"type": "set_subtitle_mode", "mode": mode})
 
-    def change_lan(self):
-        self.parent_window.run_input_command_text('l', 'setting_button')
+    def change_lan(self, button: QToolButton) -> None:
+        """只在目标语言变化时发出切换命令，聊天忙碌时恢复原选项。"""
+        self.parent_window.set_reply_language(button is self.language_modes.buttons[True])
+        self.language_modes.buttons[self.parent_window.is_ch].setChecked(True)
+
     def clear_history_msg(self):
         self.parent_window.run_input_command_text('clr', 'setting_button')
     def convert_sakiko_state(self):
         self.parent_window.run_input_command_text('conv', 'setting_button')
     def sakiko_mask(self):
         self.parent_window.run_input_command_text('mask', 'setting_button')
-    def switch_voice(self):
-        self.parent_window.run_input_command_text('v', 'setting_button')
     def open_color_picker(self):
         color_picker = ColorPicker(self.parent_window_set_theme_color,self.current_color)
         color_picker.exec_()
@@ -732,14 +776,12 @@ class SettingWindow(ScrollableDialog):
         palette = derive_theme_palette(color)
         self.current_color = palette.accent
         self.setStyleSheet(build_dialog_theme_stylesheet(palette))
-        self.subtitle_modes.apply_theme(palette)
+        for bar in self.mode_bars:
+            bar.apply_theme(palette)
     def open_change_ref_audio_window(self):
         from ui_qt.components.change_ref_audio import ChangeReferenceAudioWindow
         change_ref_audio_window=ChangeReferenceAudioWindow(self.parent_window.current_character,self.audio_gen_module,QDesktopWidget().screenGeometry())
         change_ref_audio_window.exec_()
-    def change_l2d_fps(self):
-        self.parent_window.run_input_command_text('switch_l2d_fps', 'setting_button')
-        self.change_l2d_fps_btn.setText(f"Live2D渲染帧率：{self.parent_window.get_current_l2d_fps()}")
     def edit_live2d_layout(self) -> None:
         """通知主窗口切换 Live2D 布局编辑模式。"""
         self.parent_window.toggle_live2d_layout_edit()
@@ -1771,7 +1813,7 @@ class ChatGUI(QWidget):
             self.dp_chat.if_generate_audio=False
 
 
-        self.is_ch = False
+        self.is_ch = self.dp_chat.audio_language_choice == "中英混合"
         self.saved_talk_speed_and_pause_second: dict[str, dict[str, float]] = {}
         for one_character in self.character_list:
             self.saved_talk_speed_and_pause_second[one_character.character_name] = {
@@ -4207,6 +4249,7 @@ class ChatGUI(QWidget):
             self.audio_gen,
         )
         setting_window.exec_()
+        setting_window.deleteLater()
         self.schedule_context_usage_refresh()
         self._refresh_send_button_state()
 
@@ -5418,6 +5461,11 @@ class ChatGUI(QWidget):
             self.user_input.clear_after_send()
             return
 
+        if spec.command == "l":
+            self.set_reply_language(not self.is_ch)
+            self.user_input.clear_after_send()
+            return
+
         # 退出命令必须始终入队；启动阶段队列中可能已有 switch_chat，不能因此丢失退出请求。
         self._send_internal_command_payload(
             payload,
@@ -5425,17 +5473,20 @@ class ChatGUI(QWidget):
         )
         self.user_input.clear_after_send()
 
-        if spec.command == "l":
-            self.is_ch = not self.is_ch
-            self.talk_speed_reset()
-            self.pause_second_reset()
+    def set_reply_language(self, chinese: bool) -> None:
+        """设置与 /l 共用语言切换队列，仅在命令可入队时更新选择。"""
+        if chinese == self.is_ch or self.is_chat_busy() or not self.qt2dp_queue.empty():
+            return
+        self.qt2dp_queue.put({"type": "toggle_language", "chat_id": self.current_chat_id})
+        self.is_ch = chinese
+        self.talk_speed_reset()
+        self.pause_second_reset()
 
     def _send_internal_command_payload(self, payload: str | dict[str, object], force: bool = False) -> None:
         """向后端队列发送内部命令 payload。"""
         if force or (not self.is_chat_busy() and self.qt2dp_queue.empty()):
             if isinstance(payload, str):
                 command_map = {
-                    "l": {"type": "toggle_language", "chat_id": self.current_chat_id},
                     "v": {"type": "toggle_voice", "chat_id": self.current_chat_id},
                     "conv": {"type": "legacy_command", "command": "conv", "chat_id": self.current_chat_id},
                     "mask": {"type": "legacy_command", "command": "mask", "chat_id": self.current_chat_id},
@@ -5475,11 +5526,15 @@ class ChatGUI(QWidget):
         self.open_change_live2d_model_window()
 
     def switch_l2d_fps(self):
-        if not hasattr(self, 'l2d_fps_dict'):
-            self.l2d_fps_dict = {"current_fps":1,
-                                 "all_fps":[30, 60, 120]}
-        self.l2d_fps_dict["current_fps"]=(self.l2d_fps_dict["current_fps"]+1) % len(self.l2d_fps_dict["all_fps"])
-        current_fps = self.l2d_fps_dict["all_fps"][self.l2d_fps_dict["current_fps"]]
+        """保留输入命令逐档循环切换帧率的行为。"""
+        index = LIVE2D_FPS_OPTIONS.index(self.get_current_l2d_fps())
+        self.set_l2d_fps(LIVE2D_FPS_OPTIONS[(index + 1) % len(LIVE2D_FPS_OPTIONS)])
+
+    def set_l2d_fps(self, current_fps: int) -> None:
+        """直接发送目标帧率，跨档选择无需经过中间帧率。"""
+        if current_fps not in LIVE2D_FPS_OPTIONS or current_fps == self.get_current_l2d_fps():
+            return
+        self._l2d_fps = current_fps
         self.change_char_queue.put({
             "type": "switch_l2d_fps",
             "fps": current_fps
@@ -5496,9 +5551,7 @@ class ChatGUI(QWidget):
         self.QT_message_queue.put("已切换 Live2D 布局编辑模式")
     
     def get_current_l2d_fps(self):
-        if hasattr(self, 'l2d_fps_dict'):
-            return self.l2d_fps_dict["all_fps"][self.l2d_fps_dict["current_fps"]]
-        return 60
+        return getattr(self, "_l2d_fps", 60)
 
     def _send_l2d_model_payload(self, option: Live2DModelOption, *, chat_id=None, form=None) -> None:
         """校验并发送 Live2D 模型切换 payload。"""
