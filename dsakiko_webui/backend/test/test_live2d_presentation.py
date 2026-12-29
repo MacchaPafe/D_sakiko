@@ -165,9 +165,9 @@ class Live2DPresentationResolverTest(unittest.TestCase):
             chat_id="chat_anon",
             meta=SimpleNamespace(
                 live2d_models={"爱音": str(model)},
-                extra={"webui_messages": [{"turn_id": "turn_switch"}]},
+                extra={"webui_messages": [{"id": "msg_switch", "turn_id": "turn_switch"}]},
             ),
-            message_list=[],
+            message_list=[SimpleNamespace(id="msg_switch", character_name="User")],
             get_character_name=lambda: "爱音",
         )
         runtime = HeadlessRuntime(self.assets)

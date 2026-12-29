@@ -148,6 +148,8 @@ class HeadlessRuntime:
                     self.change_char_queue,
                     self.audio_gen,
                 ),
+                # WebUI 没有接收桌面抽签窗口命令的 Qt 前端。
+                kwargs={"enable_lottery_ui": False},
                 name="WebUIDialogue",
                 daemon=True,
             ).start()

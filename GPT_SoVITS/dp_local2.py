@@ -2170,10 +2170,11 @@ class DSLocalAndVoiceGen:
                 for index in added_msg_indices
             ]
             payload = self._build_model_response_payload(turn_id, character_name, segments, turn_complete=False)
-            if any(call.name in PLAYBACK_TOOLS for call in raw_tool_calls):
-                wait = dp2qt_queue.track_interim(payload)
+            track_interim = getattr(dp2qt_queue, "track_interim", None)
+            if callable(track_interim) and any(call.name in PLAYBACK_TOOLS for call in raw_tool_calls):
+                wait = track_interim(payload)
             else:
-                # 普通查询仍沿用原来的语音处理回执，不阻塞并行查询。
+                # 普通查询和 WebUI 沿用语音线程回执。WebUI 只确认合成及消息投递，不等待浏览器播放。
                 def wait():
                     """消费本批语音线程的完成标记。"""
                     self._wait_audio_turn_complete(is_audio_play_complete)
@@ -2435,7 +2436,7 @@ class DSLocalAndVoiceGen:
                        message_queue,
                        char_is_converted_queue,
                        change_char_queue,
-                       AudioGenerator):
+                       AudioGenerator, *, enable_lottery_ui=True):
         """处理主聊天消息，按轮次组装可用工具并将生成结果交给桌面界面和语音队列。"""
         import litellm
         # 允许静默丢弃部分参数（比如对 GPT-5 系列的推理模型，允许静默的丢弃温度设置）
@@ -2515,10 +2516,11 @@ class DSLocalAndVoiceGen:
             self.tool_runtime.tool_registry,
             add_reminder_func=reminder_mgr.add_reminder
         )
-        register_lottery_tool(
-            self.tool_runtime.tool_registry,
-            show_lottery_ui_func=_show_lottery_ui
-        )
+        if enable_lottery_ui:
+            register_lottery_tool(
+                self.tool_runtime.tool_registry,
+                show_lottery_ui_func=_show_lottery_ui
+            )
         # ---------------------------------
 
         AudioGenerator.wait_until_ready()

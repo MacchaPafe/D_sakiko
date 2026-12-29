@@ -60,7 +60,7 @@ class PlaybackCase:
         self.chat.record_model_response(result)
         return result
 
-    def start(self, names, texts=("选好了",)):
+    def start(self, names, texts=("选好了",), *, sink=None):
         """串起桌面工具循环并保留每项实际执行的顺序。"""
         calls, blocks = [], []
         for i, name in enumerate(names):
@@ -75,7 +75,8 @@ class PlaybackCase:
             blocks.append(dict(type="tool-call", toolCallId=str(i), toolName=name, input={}))
         text = json.dumps([dict(text=t, translation=t, emotion="happiness") for t in texts]) if texts else ""
         self.replies = iter([LLMResult(text=text, tool_calls=calls, content=blocks), LLMResult(text="完成")])
-        sink = self.rt.event_sink
+        if sink is None:
+            sink = self.rt.event_sink
         callback = self.engine._build_interim_message_callback(
             self.text, self.audio, self.flags, sink, self.chat.chat_id, self.tid)
         return self.worker.submit(self.tools.run, "test", [], on_interim_message=callback,
@@ -104,6 +105,55 @@ def case():
         yield state
     finally:
         state.close()
+
+
+@pytest.mark.parametrize("webui", [True, False])
+def test_lottery_requires_desktop_ui(case, webui):
+    """只在能接收抽签弹窗事件的桌面端注册抽签工具，换装两端均可用。"""
+    case.engine.tool_runtime = case.tools
+    case.engine._handle_non_message_command = Mock(return_value=True)
+    case.engine._close_worldbook_service = Mock()
+    commands = Queue()
+    commands.put("bye")
+    options = {"enable_lottery_ui": False} if webui else {}
+    case.engine.text_generator(case.text, case.audio, case.flags, Queue(), commands,
+                               Queue(), Queue(), Queue(), case.voice, **options)
+    assert case.tools.tool_registry.has_tool("start_lottery") is not webui
+    assert case.tools.tool_registry.has_tool("change_character_live2d")
+
+
+@pytest.mark.parametrize("name,mode", [
+    ("change_character_live2d", "audio"), ("export_document", "no_audio"),
+    ("change_character_live2d", "silent"), ("export_document", "tts_error"),
+])
+def test_webui_interim_uses_one_tts_ack_without_desktop_playback(case, name, mode):
+    """WebUI 的普通事件队列只等待整批过渡语投递，静默工具不消耗回执。"""
+    from dsakiko_webui.backend.runtime import HeadlessRuntime
+
+    web = HeadlessRuntime(assets=Mock(), uploads=Mock())
+    web.dp_chat = case.engine
+    web.chat_manager = case.engine.chat_manager
+    web.character_by_name = {"爱音": case.engine.get_current_character()}
+    web.audio_gen = case.voice
+    web.is_audio_play_complete = case.audio
+    case.audio.get_nowait()  # 移除桌面测试预置的旧回执。
+    case.engine.if_generate_audio = mode != "no_audio"
+    if mode == "tts_error":
+        case.voice.generate_audio_for_character_sync.side_effect = RuntimeError("合成失败")
+    lines = [] if mode == "silent" else ["选好了", "现在就试试"]
+    result = case.start([name], lines, sink=Queue())
+    try:
+        if lines:
+            payload = case.text.get(timeout=2)
+            assert not case.executed and not payload["turn_complete"]
+            web._process_model_response(payload)
+        assert result.result(timeout=2).final_content == "完成"
+        assert case.executed == [name] and case.audio.empty() and case.text.empty()
+        events = [web.events.get_nowait() for _ in range(web.events.qsize())]
+        assert [e["type"] for e in events] == (
+            ["assistant_turn_phase", "assistant_segment_ready", "assistant_segment_ready"] if lines else [])
+    finally:
+        case.audio.put("yes")  # 断言失败时也能释放等待线程。
 
 
 @pytest.mark.parametrize("name", ["change_character_live2d", "start_lottery", "create_theater_script",
