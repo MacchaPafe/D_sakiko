@@ -167,6 +167,36 @@ class PerformanceCatalog:
                     for key, candidates in SEMANTIC_EXPRESSION_CANDIDATES.items()}}
 
 
+# ==================== 旧版资源兼容开始 · 祥子 V3 专用 ====================
+def _apply_sakiko_description_compat(catalog: PerformanceCatalog) -> None:
+    """仅替换内存中仍沿用旧版原文的描述，保留用户配置和共享描述。"""
+    if catalog.config.get("character_id") != "sakiko" or catalog.series != "ournote_sakiko_010":
+        return
+
+    replacements = (
+        (
+            "motions", "mtn_sad02",
+            "双手收拢垂在身体两侧，头和上身先低下、稍抬起，再轻轻下沉。",
+            "极强烈的情绪爆发。双手紧握垂在身侧，猛地仰头再向前俯身，身体剧烈起伏，像忍无可忍地喊出「够了！」。"
+            "仅适合当场失控、痛喊或厉声喝止的那一瞬。普通难过、自责、回忆和克制的拒绝均不适合，"
+            "续播也不宜用来加深悲伤。",
+        ),
+        (
+            "expressions", "exp_shadow01",
+            "暗红色阴影遮住上半张脸，眉眼隐去，嘴闭合，显得沉默而压抑。",
+            "极端戏剧化的黑脸特效。暗红阴影完全遮住眉眼，仅适合受到毁灭性打击而骤然失神，"
+            "或压抑的怒意即将爆发的瞬间。黑祥平时的冷淡、严肃、沉默、低落或内疚都不适合。"
+            "起手和续播均不宜反复使用。",
+        ),
+    )
+    for kind, key, old_description, new_description in replacements:
+        if key in catalog.descriptions[kind] and object_mapping(catalog.config.get(kind)).get(key) == old_description:
+            catalog.descriptions[kind][key] = new_description
+
+
+# ==================== 旧版资源兼容结束 · 祥子 V3 专用 ====================
+
+
 def load_performance_catalog(model_path: str | Path) -> PerformanceCatalog:
     """从当前入口及可选描述文件建立目录，不修改模型文件。"""
     path = Path(model_path).resolve()
@@ -237,6 +267,7 @@ def load_performance_catalog(model_path: str | Path) -> PerformanceCatalog:
             catalog.sources[kind][resource_id] = "model" if isinstance(local_value, str) else "shared" if isinstance(shared_value, str) else "name"
     presets = catalog.config.get("presets", [])
     catalog.presets = [object_mapping(item) for item in presets if isinstance(item, dict)] if isinstance(presets, list) else []
+    _apply_sakiko_description_compat(catalog)
     return catalog
 
 

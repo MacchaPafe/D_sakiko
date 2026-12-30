@@ -57,6 +57,46 @@ def make_model(root: Path) -> Path:
     return path
 
 
+def test_sakiko_legacy_descriptions_are_read_only_and_exact(tmp_path: Path) -> None:
+    """祥子旧版文案逐项兼容，保留自定义、共享和其他系列的描述。"""
+    model = tmp_path / "sample.model3.json"
+    motion, expression = "mtn_sad02_C.motion3.json", "exp_shadow01.exp3.json"
+    for file in (motion, expression):
+        (tmp_path / file).touch()
+    save_config(model, {"FileReferences": {
+        "Motions": {"sad": [{"File": motion}]},
+        "Expressions": [{"Name": "exp_shadow01", "File": expression}],
+    }})
+    path = performance_config_path(model)
+    old_motion = "双手收拢垂在身体两侧，头和上身先低下、稍抬起，再轻轻下沉。"
+    old_expression = "暗红色阴影遮住上半张脸，眉眼隐去，嘴闭合，显得沉默而压抑。"
+    config = {"character_id": "sakiko", "series": "ournote_sakiko_010",
+              "motions": {"mtn_sad02": old_motion}, "expressions": {"exp_shadow01": old_expression}}
+    save_config(path, config)
+    before = path.read_bytes()
+    catalog = load_performance_catalog(model)
+    prompt = catalog.prompt_projection()
+    assert "够了！" in prompt["motions"]["mtn_sad02"]
+    assert "黑脸特效" in prompt["expressions"]["exp_shadow01"]
+    assert catalog.config == json.loads(before)
+    assert path.read_bytes() == before
+
+    for override in ({"character_id": "other"}, {"series": "other"}):
+        save_config(path, {**config, **override})
+        other = load_performance_catalog(model)
+        assert other.descriptions["motions"] == config["motions"]
+        assert other.descriptions["expressions"] == config["expressions"]
+
+    save_config(path, {**config, "motions": {"mtn_sad02": old_motion + " 自定义"}})
+    mixed = load_performance_catalog(model)
+    assert mixed.descriptions["motions"]["mtn_sad02"] == old_motion + " 自定义"
+    assert "黑脸特效" in mixed.descriptions["expressions"]["exp_shadow01"]
+
+    save_config(shared_config_path(model), {"series": {config["series"]: {"expressions": config["expressions"]}}})
+    save_config(path, {**config, "expressions": {}})
+    assert load_performance_catalog(model).descriptions["expressions"] == config["expressions"]
+
+
 def test_catalog_inheritance_presets_and_projection(tmp_path: Path) -> None:
     """方向只存在于运行时，覆盖优先且损坏预设不进入提示词。"""
     path = make_model(tmp_path / "tomori/live2D_model")
