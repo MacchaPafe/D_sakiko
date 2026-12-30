@@ -88,6 +88,7 @@ class Live2DModule(SingleCharacterPerformance):
         self.character_by_name = {}
         self.character_by_folder = {}
         self.current_character_name = ''
+        self.current_character_folder = ''
         self.current_model_json = None
 
     @property
@@ -137,6 +138,7 @@ class Live2DModule(SingleCharacterPerformance):
         if use_default:
             target_model_json = self._default_model_json_for_character(character)
         self.current_character_name = character.character_name
+        self.current_character_folder = character.character_folder_name
         self.current_model_json = target_model_json
         self.PATH_JSON = target_model_json
         self.if_sakiko = character.character_name == "祥子"
@@ -161,20 +163,72 @@ class Live2DModule(SingleCharacterPerformance):
         if not (back_img_png+back_img_jpg):
             raise FileNotFoundError("没有找到背景图片文件(.png/.jpg)，自带的也被删了吗...")
         self.BACK_IMAGE=back_img_jpg+back_img_png
-        self.back_img_index=0
-        config_data = d_sakiko_config.background_image_path.value
-        if config_data in self.BACK_IMAGE:
-            self.back_img_index = self.BACK_IMAGE.index(config_data)
+        self.back_img_index = 0
 
+    def _background_candidates(self, advance: bool) -> list[int]:
+        """手动切换按原顺序循环，自动恢复依次尝试角色背景、旧版默认背景和其余图片。"""
+        count = len(self.BACK_IMAGE)
+        if advance:
+            return [(self.back_img_index + step) % count for step in range(1, count)]
 
-    def save_l2d_json_paths_and_bg(self):
+        choices = d_sakiko_config.character_backgrounds.value
+        preferred = choices.get(self.current_character_folder) if isinstance(choices, dict) else None
+        names = {os.path.normcase(os.path.basename(path)): i for i, path in enumerate(self.BACK_IMAGE)}
+        indices = []
+        for value in (preferred, d_sakiko_config.background_image_path.value):
+            if isinstance(value, str) and value:
+                name = os.path.normcase(os.path.basename(value.replace("\\", "/")))
+                if name in names:
+                    indices.append(names[name])
+        return list(dict.fromkeys([*indices, *range(count)]))
+
+    def _save_character_background(self) -> None:
+        """在配置锁内合并当前角色的选择，保留全局默认值和其他角色的记录。"""
+        if not self.current_character_folder:
+            return
+        with d_sakiko_config as cfg:
+            choices = cfg.character_backgrounds.value
+            updated = dict(choices) if isinstance(choices, dict) else {}
+            updated[self.current_character_folder] = os.path.basename(self.BACK_IMAGE[self.back_img_index])
+            cfg.set(cfg.character_backgrounds, updated)
+
+    def _load_background(self, texture=None, *, advance: bool = False):
+        """新图加载成功后再释放旧纹理，自动回退时不覆盖角色的偏好。"""
+        logger = get_logger(__name__)
+        for index in self._background_candidates(advance):
+            path = self.BACK_IMAGE[index]
+            if not os.path.isfile(path):
+                continue
+            if texture is not None and index == self.back_img_index:
+                return texture
+            try:
+                surface = pygame.image.load(path).convert_alpha()
+            except (OSError, pygame.error) as exc:
+                logger.warning("跳过无法读取的 Live2D 背景 %s：%s", path, exc)
+                continue
+            glActiveTexture(GL_TEXTURE0)
+            new_texture = BackgroundRen.render(surface)
+            if texture is not None:
+                glDeleteTextures([texture])
+            self.back_img_index = index
+            if advance:
+                try:
+                    self._save_character_background()
+                except Exception:
+                    logger.exception("保存角色背景失败：%s", self.current_character_folder)
+            return new_texture
+        if texture is None:
+            raise RuntimeError("没有可读取的 Live2D 背景图片")
+        return texture
+
+    def save_l2d_json_paths(self):
+        """退出时保存模型路径，背景偏好已在手动切换时保存。"""
         l2d_json_paths_dict = {}
         for char in self.character_list:
             if char.character_name!="祥子" and char.live2d_json:
                 l2d_json_paths_dict[char.character_name] = char.live2d_json
         with d_sakiko_config as cfg:
             cfg.set(cfg.l2d_json_paths_dict, l2d_json_paths_dict)
-            cfg.set(cfg.background_image_path, self.BACK_IMAGE[self.back_img_index])
 
     def play_live2d(self,
                     emotion_queue,
@@ -254,7 +308,7 @@ class Live2DModule(SingleCharacterPerformance):
         overlay.set_subtitle_mode(d_sakiko_config.live2d_subtitle_mode.value)
         glEnable(GL_TEXTURE_2D)
 
-        texture = BackgroundRen.render(pygame.image.load(self.BACK_IMAGE[self.back_img_index]).convert_alpha())
+        texture = self._load_background()
 
         def render_background(texture_id: object) -> None:
             """显式绑定背景纹理并绘制背景图。"""
@@ -482,7 +536,7 @@ class Live2DModule(SingleCharacterPerformance):
                 frame_clock.tick(self.target_fps)
                 if self.motion_is_over:
                     self.run=False
-                    self.save_l2d_json_paths_and_bg()
+                    self.save_l2d_json_paths()
                 continue
 
             # 从队列中获取要显示的新文本（只取最新，避免积压导致延迟）
@@ -529,13 +583,7 @@ class Live2DModule(SingleCharacterPerformance):
                     self._reset_long_audio_motion_loop()
                     self.onFinishCallback()
                 elif command_type=='change_l2d_background':
-                    glActiveTexture(GL_TEXTURE0)  # 必加，否则白屏
-                    glDeleteTextures([texture])
-                    self.back_img_index += 1
-                    if self.back_img_index >= len(self.BACK_IMAGE):
-                        self.back_img_index = 0
-                    texture = BackgroundRen.render(
-                        pygame.image.load(self.BACK_IMAGE[self.back_img_index]).convert_alpha())
+                    texture = self._load_background(texture, advance=True)
                     render_background(texture)
                 elif command_type == "switch_live2d":
                     self.sakiko_state = bool(x.get("sakiko_state", self.sakiko_state))
@@ -545,12 +593,15 @@ class Live2DModule(SingleCharacterPerformance):
                     character_name = str(x.get("character_name") or "")
                     character_folder_name = str(x.get("character_folder_name") or "")
                     model_json = x.get("model_json")
+                    previous_folder = self.current_character_folder
                     target_model_path = self.switch_live2d_target(
                         character_name,
                         model_json if isinstance(model_json, str) and model_json else None,
                         character_folder_name=character_folder_name,
                         use_default=False,
                     )
+                    if self.current_character_folder != previous_folder:
+                        texture = self._load_background(texture)
 
                     mouth_keep_open_value = 0.0
                     self.motion_is_over = True
@@ -652,7 +703,7 @@ class Live2DModule(SingleCharacterPerformance):
                     frame_clock.tick(self.target_fps)
                     if self.motion_is_over:
                         self.run=False
-                        self.save_l2d_json_paths_and_bg()
+                        self.save_l2d_json_paths()
                     continue
 
                 this_turn_audio_file_path=audio_file_queue.get()

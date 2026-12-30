@@ -227,6 +227,7 @@ class DSakikoConfig(QConfig):
     l2d_json_paths_dict = ConfigItem("character_setting", "l2d_json_paths_dict", {})
     # 默认的 live2d 背景图片选择
     background_image_path = ConfigItem("character_setting", "background_image_path", "")
+    character_backgrounds = ConfigItem("character_setting", "character_backgrounds", {})
     # Live2D 模型布局配置，key 为模型 json 的项目相对路径，value 按场景和客户端保存缩放和平移。
     live2d_model_layouts = ConfigItem("character_setting", "live2d_model_layouts", {})
     # Live2D 模型布局配置结构版本，用于启动时执行一次性迁移。

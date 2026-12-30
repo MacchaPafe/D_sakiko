@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 script_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 if script_dir not in sys.path:
@@ -73,6 +75,90 @@ class SingleLive2DTargetTestCase(unittest.TestCase):
                 use_default=False,
             )
         )
+
+
+class CharacterBackgroundTestCase(unittest.TestCase):
+    """在临时图片目录中验证普通模式的背景切换与保存。"""
+
+    def setUp(self) -> None:
+        """替代配置和图形设备，保留实际文件检查、角色选择及切换逻辑。"""
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.paths = [Path(folder.name) / name for name in ("教室.jpg", "默认.png", "舞台.png")]
+        for path in self.paths:
+            path.touch()
+        self.cfg = MagicMock()
+        self.cfg.__enter__.return_value = self.cfg
+        self.cfg.set.side_effect = lambda item, value: setattr(item, "value", value)
+        self.cfg.background_image_path.value = "../live2d_related/默认.png"
+        self.cfg.character_backgrounds.value = {}
+        self.render = MagicMock(side_effect=lambda surface: surface)
+        for name, value in (
+            ("d_sakiko_config", self.cfg), ("glActiveTexture", MagicMock()),
+            ("glDeleteTextures", MagicMock()), ("BackgroundRen.render", self.render),
+            ("pygame.image.load", MagicMock()),
+        ):
+            patcher = patch("live2d_module." + name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def new_module(self):
+        """模拟启动时扫描背景并选中爱音。"""
+        module = SingleLive2DModule()
+        characters = []
+        for folder, name in (("anon", "爱音"), ("sakiko", "祥子")):
+            character = CharacterAttributes()
+            character.character_folder_name = folder
+            character.character_name = name
+            characters.append(character)
+        with patch("live2d_module.glob.glob", side_effect=[
+            [str(p) for p in self.paths[1:]], [str(self.paths[0])],
+        ]), patch.object(module, "_default_model_json_for_character", return_value=None):
+            module.live2D_initialize(characters)
+        return module
+
+    def test_character_switch_and_restart(self):
+        """旧配置作为固定默认值，各角色即时保存，重启后仍分别恢复。"""
+        module = self.new_module()
+        texture = module._load_background()
+        self.assertEqual(module.back_img_index, 1)
+        texture = module._load_background(texture, advance=True)
+        self.assertEqual(self.cfg.character_backgrounds.value, {"anon": "舞台.png"})
+        module.switch_live2d_target("祥子", None, use_default=False)
+        texture = module._load_background(texture)
+        self.assertEqual(module.back_img_index, 1)
+        texture = module._load_background(texture, advance=True)
+        texture = module._load_background(texture, advance=True)
+        self.assertEqual(self.cfg.character_backgrounds.value, {"anon": "舞台.png", "sakiko": "教室.jpg"})
+        module.switch_live2d_target("爱音", "other.model3.json", use_default=False)
+        texture = module._load_background(texture)
+        self.assertEqual(module.back_img_index, 2)
+        self.render.reset_mock()
+        module.switch_live2d_target("爱音", "costume.model3.json", use_default=False)
+        self.assertIs(module._load_background(texture), texture)
+        self.render.assert_not_called()
+        module.save_l2d_json_paths()
+        self.assertEqual(self.cfg.background_image_path.value, "../live2d_related/默认.png")
+        restarted = self.new_module()
+        restarted._load_background()
+        self.assertEqual(restarted.back_img_index, 2)
+
+    def test_missing_or_invalid_image_preserves_binding(self):
+        """失效图片回退到默认图，再回退到可读图片，恢复后仍使用原绑定。"""
+        self.cfg.character_backgrounds.value = {"anon": "舞台.png"}
+        module = self.new_module()
+        self.paths[2].unlink()
+        texture = module._load_background()
+        self.assertEqual(module.back_img_index, 1)
+        self.paths[1].unlink()
+        texture = module._load_background(texture)
+        self.assertEqual(module.back_img_index, 0)
+        self.paths[2].touch()
+        with patch("live2d_module.pygame.image.load", side_effect=OSError("invalid image")):
+            self.assertIs(module._load_background(texture, advance=True), texture)
+        module._load_background(texture)
+        self.assertEqual(module.back_img_index, 2)
+        self.cfg.set.assert_not_called()
 
 
 class TheaterLive2DFallbackPolicyTestCase(unittest.TestCase):
