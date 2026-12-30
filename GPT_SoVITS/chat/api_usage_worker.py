@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 import sys
 
+# Windows 整合包的 python39._pth 不会自动加入脚本目录，独立子进程需显式定位同目录模块。
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from api_usage import MAX_BYTES, UsageError, origin, redact
 
 

@@ -4,7 +4,10 @@ from __future__ import annotations
 import dataclasses
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 import queue
+import subprocess
+import sys
 import threading
 import time
 from types import SimpleNamespace
@@ -35,6 +38,16 @@ def terminal(service, target, config, *, test=False, overrides=None):
         result = results.get(timeout=15)
         if result.status != "loading":
             return result
+
+
+def test_worker_starts_without_script_directory_on_sys_path(tmp_path):
+    """模拟整合包的隔离路径，发送无效 JSON 验证进程已进入输入处理且不联网。"""
+    worker = Path(__file__).resolve().parents[1] / "chat" / "api_usage_worker.py"
+    result = subprocess.run(
+        [sys.executable, "-I", "-S", str(worker)], cwd=tmp_path, input=b"{\n",
+        capture_output=True, timeout=10, check=True,
+    )
+    assert json.loads(result.stdout)["error"]
 
 
 def test_deepseek_keeps_currencies_and_zero():
