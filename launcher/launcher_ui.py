@@ -229,7 +229,7 @@ class LauncherWindow(QDialog):
                 min-width: 105px;
                 padding: 8px 18px;
                 font-size: 13.5px;
-                font-weight: 500;
+                font-weight: 1000;
                 color: #75819B;
                 background: rgba(235, 240, 248, 0.7);
                 border: 1px solid rgba(220, 228, 240, 0.8);
@@ -278,7 +278,7 @@ class LauncherWindow(QDialog):
                 border-radius: 12px;
                 color: #4F5A76;
                 font-size: 13px;
-                font-weight: 500;
+                font-weight: 1000;
                 padding: 10px 18px;
             }
             QPushButton[tool="true"]:hover {

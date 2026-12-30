@@ -140,4 +140,6 @@ class LauncherProcesses:
 
 def preferred_font(root: Path) -> Path:
     """固定使用随项目分发的字体，不受本机自定义字体设置影响。"""
+    if os.path.exists(root / "font/ResourceHanRoundedCN-Medium.ttf"):
+        return root / "font/ResourceHanRoundedCN-Medium.ttf"
     return root / "font" / "ft.ttf"
