@@ -22,6 +22,7 @@ import requests
 from log import get_logger
 
 from chat.api_usage_tool import register_api_usage_tool
+from chat.theater_draft import CORRECT, SUBMIT, WRITING_TOOLS
 from chat.tool_prelude import (
     add_prelude_parameter, business_arguments, choose_interim_text, with_prelude_prompt,
 )
@@ -313,8 +314,8 @@ class ToolCallingAgentRuntime:
         self,
         llm_completion: LLMCompletionFn,
         tool_registry: Optional[ToolRegistry] = None,
-        max_tool_rounds: int = 15,
-        max_tool_errors: int = 3,
+        max_tool_rounds: int = 20,
+        max_tool_errors: int = 4,
         debug: bool = True,
         on_tool_result: Callable[[dict[str, object]], None] | None = None,
     ) -> None:
@@ -489,7 +490,7 @@ class ToolCallingAgentRuntime:
 
             # 解析所有模型返回的工具调用，并筛选可见的内容
             original_calls = parsed.get("tool_calls", [])
-            if writing and (len(original_calls) != 1 or original_calls[0].name != "submit_theater_script"):
+            if writing and (len(original_calls) != 1 or original_calls[0].name != submission.tool_name):
                 from llm.errors import LLMError
                 failure = submission.fail("角色没有按要求单独交稿，未保存剧本。")
                 raise LLMError("invalid_submission", failure["message"])
@@ -610,9 +611,12 @@ class ToolCallingAgentRuntime:
                     session.report(failure["message"], failure)
                     tool_output = recorded_output = json.dumps(failure, ensure_ascii=False)
                 if writing:
+                    if not ok:
+                        failure = submission.fail("交稿处理失败，未保存剧本。")
+                        tool_output = recorded_output = json.dumps(failure, ensure_ascii=False)
                     ok = bool(submission.result and submission.result["ok"])
                 duration_sec = max(0.0, time.perf_counter() - started_perf)
-                if not ok:
+                if not ok and not (writing and not submission.used):
                     tool_errors += 1
                     if not is_hidden:
                         visible_tool_errors += 1
@@ -641,7 +645,7 @@ class ToolCallingAgentRuntime:
                     + self._safe_json_dumps(
                         {
                             "name": call.name,
-                            "arguments": {} if call.name == "submit_theater_script" else call.arguments,
+                            "arguments": {} if call.name in WRITING_TOOLS else call.arguments,
                             "ok": ok,
                             "content": recorded_output,
                         }
@@ -660,7 +664,9 @@ class ToolCallingAgentRuntime:
                     }
                 )
 
-            tool_rounds += 1
+            # 交稿到终态算一次工具操作，中途补交由独立的修稿次数上限约束。
+            if not (writing and not submission.used):
+                tool_rounds += 1
             if round_has_visible_tool:
                 visible_tool_rounds += 1
 
@@ -714,7 +720,7 @@ class ToolCallingAgentRuntime:
         messages_tail = [
             {"role": msg.get("role"), "content": "（本轮剧本资料已省略）"}
             if (msg.get("name") in {"list_theater_scripts", "create_theater_script", "continue_theater_script"}
-                or any(c.get("function", {}).get("name") == "submit_theater_script"
+                or any(c.get("function", {}).get("name") in WRITING_TOOLS
                        for c in msg.get("tool_calls") or [] if isinstance(c, dict))) else msg
             for msg in messages[-2:]
         ]
@@ -1139,7 +1145,8 @@ def register_theater_tools(registry: ToolRegistry, session) -> None:
                   direction={"type": "string", "enum": list(session.directions), "description": direction_labels},
                   length={"type": "string", "enum": list(LENGTH_RANGES)},
                   sakiko_form={"type": "string", "enum": ["black", "white"]})
-    roster = {"type": "array", "items": text, "description": "已安装角色 ID：" + actors}
+    roster = {"type": "array", "items": text,
+              "description": "用户明确指定但未安装的角色保留中文名，不要省略或替换。已安装角色 ID：" + actors}
     hint = ("用户有意创作或续写小剧场时调用。"
             "尽量预填，缺项留给用户填表单。每轮只申请一篇，要求多篇时先问从哪篇开始。"
             "普通闲聊或讲故事无需调用。同意后由你在下一次请求中亲自交稿，保存成功后再告知用户。")
@@ -1153,16 +1160,28 @@ def register_theater_tools(registry: ToolRegistry, session) -> None:
 def _submission_registry(submission) -> ToolRegistry:
     """本次写稿请求仅声明交稿工具。目标和表单设置都不能通过工具参数更改。"""
     from emotion_enum import EMOTION_LABELS_ZH
-    from .theater_submission import SUBMIT
-
     registry = ToolRegistry()
     text = {"type": "string"}
     ids = [role.character_id for role in submission.answer.request.roles]
-    line = _theater_schema(dict(
+    fields = dict(
         speaker_id={"type": "string", "enum": ids + [""]}, text=text, translation=text,
         emotion={"type": "string", "enum": list(EMOTION_LABELS_ZH)},
-        muted={"type": "boolean"}, stage_note=text),
-        ["speaker_id", "text", "translation", "emotion", "muted"])
+        muted={"type": "boolean"}, stage_note=text)
+    if submission.tool_name == CORRECT:
+        draft = submission.draft
+        properties = {}
+        if draft.errors:
+            needed = {key for keys in draft.errors.values() for key in keys}
+            item = _theater_schema(dict(
+                line_number={"type": "integer", "enum": list(draft.errors), "description": "从 1 开始的原稿句子编号"},
+                **{key: spec for key, spec in fields.items() if key in needed}), ["line_number"])
+            properties["corrections"] = {"type": "array", "items": item, "minItems": 1}
+        if draft.needs_summary:
+            properties["summary"] = text
+        registry.register_tool(CORRECT, "仅修正原稿中标出的问题字段，禁止重写其他台词或改动参演名单。",
+                               _theater_schema(properties, list(properties)), submission.correct)
+        return registry
+    line = _theater_schema(fields, ["speaker_id", "text", "translation", "emotion", "muted"])
     params = _theater_schema(dict(lines={"type": "array", "items": line, "minItems": 1},
                                   summary={"type": "string", "description": "本次剧情简短摘要，不含台词全文"}),
                              ["lines", "summary"])

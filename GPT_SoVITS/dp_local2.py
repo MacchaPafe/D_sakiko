@@ -61,6 +61,7 @@ from chat.rolling_summary import (
     trim_messages_with_sliding_window,
 )
 from chat.tool_calling import AgentRunResult, PLAYBACK_TOOLS, ToolCallingAgentRuntime
+from chat.theater_draft import WRITING_TOOLS
 from emotion_enum import EmotionEnum
 from performance_types import PerformanceSelection, performance_payload
 from chat.output_contract import build_output_contract
@@ -1277,7 +1278,9 @@ class DSLocalAndVoiceGen:
             request_kwargs["base_url"] = connection.base_url
         main_request = model in {"tool-runtime", "plain-runtime"}
         # 交稿请求只有临时工具，不能混入服务端网页搜索或读网页调用。
-        writing = any(tool.get("function", {}).get("name") == "submit_theater_script" for tool in tools or [])
+        writing_tool = next((tool["function"]["name"] for tool in tools or []
+                             if tool.get("function", {}).get("name") in WRITING_TOOLS), None)
+        writing = writing_tool is not None
         if main_request and not writing and getattr(self, "_native_web_turn", False):
             if tools and options.get("thinking") == {"type": "disabled"}:
                 raise LLMError("unsupported_tools", TOOL_CONFLICT)
@@ -1315,7 +1318,7 @@ class DSLocalAndVoiceGen:
                     result.diagnostics.append("工具调用来自旧版 JSON 正文协议，按本地统一结构回传。")
             # 自由文本和混合调用都不是合法交稿，不能把可能包含全篇的原文先记到跨轮历史里。
             if writing and (len(result.tool_calls) != 1 or
-                            result.tool_calls[0].get("function", {}).get("name") != "submit_theater_script"):
+                            result.tool_calls[0].get("function", {}).get("name") != writing_tool):
                 raise LLMError("invalid_submission", "角色没有按要求单独交稿，未保存剧本。")
             if result.tool_calls and observer is not None:
                 observer.on_retry()

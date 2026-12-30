@@ -8,10 +8,10 @@ from typing import Callable
 from uuid import uuid4
 
 from live2d_support.theater_cast import TheaterCast, theater_opening_names
-from runtime.conversation_storage import conversation_lock, read_document
+from runtime.conversation_storage import CorruptConversation, conversation_lock, read_document
 from theater_generation.directions import Directions
 from theater_generation.types import CreationDraft, LENGTH_RANGES, ScriptRequest
-from .archive import python_meta
+from .archive import UnsupportedArchive, python_meta
 from .chat import Chat, ChatType
 from .theater_script_store import ScriptEdit
 from .theater_submission import TheaterSubmission
@@ -21,6 +21,30 @@ CREATE = "create_theater_script"
 CONTINUE = "continue_theater_script"
 PAGE_SIZE = 10
 ARCHIVE = Path(__file__).resolve().parents[2] / "reference_audio" / "all_conversation.json"
+
+
+class UnrecoverableScriptError(ValueError):
+    """修改申请参数也无法解决的问题，本轮不再申请。"""
+
+
+class MissingCast(UnrecoverableScriptError):
+    """创作所需角色未安装，区别于模型拼错 ID 或用户取消确认。"""
+
+
+def _catalog_character(key: str) -> tuple[str, str] | None:
+    """按下载器目录 ID 或明确的中日文名称识别角色，不对未知 ID 做模糊猜测。"""
+    from live2d_download.hosted.catalog import CHARACTERS
+
+    key = key.strip().casefold()
+    if not key:
+        return None
+    if key in CHARACTERS:
+        return key, CHARACTERS[key]["display_name"]
+    for role, info in CHARACTERS.items():
+        names = [info["display_name"], *info.get("jp_aliases", [])]
+        if any(key == name.casefold() for name in names):
+            return role, info["display_name"]
+    return None
 
 
 @lru_cache(maxsize=1)
@@ -77,7 +101,8 @@ class TheaterTools:
         self.on_status = on_status
         self.call_id = ""
         self.submission = None
-        self.requested = False
+        self.requested = False  # 已进入确认流程或遇到不可恢复错误，新建和续写共用此限制。
+        self.missing_cast = False
         self.confirmed: ConfirmedCreation | None = None
         self.directions = direction_options()
 
@@ -85,6 +110,8 @@ class TheaterTools:
         """只刷新申请对应的状态行。展示异常不能撤销已经成功的写入。"""
         if self.on_status and self.call_id:
             try:
+                if self.missing_cast and result and not result.get("ok"):
+                    message += "可以打开「Live2D 模型下载器」，下载缺少的角色后重启主程序。"
                 self.on_status(self.call_id, message, result)
             except Exception:
                 from log import get_logger
@@ -94,10 +121,13 @@ class TheaterTools:
         """锁内读取最新磁盘文档，锁外解析目标剧本，不触碰主聊天管理器的缓存。"""
         with conversation_lock(self.archive):
             rows = read_document(self.archive)["chat_list"]
-        scripts = [Chat.from_dict(row) for row in rows if row.get("mode") == "scripted-dialogue"
-                   and (not target or row.get("id") == target)]
+        try:
+            scripts = [Chat.from_dict(row) for row in rows if row.get("mode") == "scripted-dialogue"
+                       and (not target or row.get("id") == target)]
+        except (ValueError, UnsupportedArchive) as exc:
+            raise UnrecoverableScriptError("剧本存档损坏或版本不兼容，无法读取。") from exc
         if target and len(scripts) != 1:
-            raise ValueError("未找到唯一的目标剧本，请重新查询")
+            raise ValueError("chat_id 未匹配到唯一的剧本，请用 list_theater_scripts 重新查询。")
         return scripts
 
     def _roster(self, chat: Chat) -> TheaterCast:
@@ -148,30 +178,50 @@ class TheaterTools:
 
     def _prepare(self, args: dict, creating: bool) -> CreationPrompt:
         """校验模型参数并建立表单快照，补齐人数、方向等工作留给用户。"""
-        keys = args.get("characters" if creating else "add_characters", [])
-        if not isinstance(keys, list) or any(not isinstance(k, str) or k not in self.characters for k in keys):
-            raise ValueError("请使用已安装角色的准确 ID")
-        length = _text(args, "length")
-        direction = _text(args, "direction")
-        form = _text(args, "sakiko_form")
-        if length and length not in LENGTH_RANGES:
-            raise ValueError("无效的篇幅")
-        if direction and direction not in self.directions:
-            raise ValueError("无效的创作方向")
-        if form not in ("", "black", "white"):
-            raise ValueError("无效的祥子形态")
+        field = "characters" if creating else "add_characters"
+        keys = args.get(field, [])
+        if not isinstance(keys, list) or any(not isinstance(k, str) for k in keys):
+            raise ValueError(f"{field} 必须是角色 ID 字符串数组。")
         if creating:
             chat = Chat(type_=ChatType.SMALL_THEATER)
         else:
             target = _text(args, "chat_id")
             if not target:
-                raise ValueError("请先查询并选择要续写的剧本")
+                raise ValueError("续写缺少 chat_id，请用 list_theater_scripts 查询目标剧本。")
             chat = self._read(target)[0]
         roster = self._roster(chat)
+        missing = []
         if not creating:
-            missing = [roster.label(k) if k else "未知角色" for k in roster.opening if k not in self.characters]
-            if missing:
-                raise ValueError("无法续写，缺少基础角色：" + "、".join(missing))
+            for role in roster.opening:
+                if not role:
+                    raise UnrecoverableScriptError("剧本缺少开场角色信息，无法续写。")
+                if role not in self.characters:
+                    known = _catalog_character(role)
+                    missing.append(known[1] if known else roster.label(role))
+        installed_names = {character.character_name for character in self.characters.values()}
+        for key in keys:
+            if key not in self.characters:
+                known = _catalog_character(key)
+                if known and known[0] not in self.characters and known[1] not in installed_names:
+                    missing.append(known[1])
+        if missing:
+            action = "创建" if creating else "续写"
+            raise MissingCast(f"软件包中缺少{'、'.join(dict.fromkeys(missing))}，无法{action}指定剧本。")
+        if creating and len(self.characters) < 2:
+            raise MissingCast("软件包中可用角色不足两位，无法创建剧本。")
+        invalid = [key for key in dict.fromkeys(keys) if key not in self.characters]
+        if invalid:
+            names = "、".join(repr(key[:48]) for key in invalid[:5])
+            raise ValueError(f"{field} 中的角色 ID {names} 无效，请按工具参数中的已安装角色名单修正。")
+        length = _text(args, "length")
+        direction = _text(args, "direction")
+        form = _text(args, "sakiko_form")
+        if length and length not in LENGTH_RANGES:
+            raise ValueError("length 必须是以下篇幅之一：" + "、".join(LENGTH_RANGES))
+        if direction and direction not in self.directions:
+            raise ValueError("direction 必须是以下创作方向之一：" + "、".join(self.directions))
+        if form not in ("", "black", "white"):
+            raise ValueError("sakiko_form 只能是 black 或 white。")
         draft = CreationDraft(mode="create" if creating else "continue",
                               characters=tuple(dict.fromkeys(keys)), idea=_text(args, "premise"),
                               title=_text(args, "title") if creating else chat.name,
@@ -179,17 +229,23 @@ class TheaterTools:
         return CreationPrompt(self.chat_id, self.turn_id, uuid4().hex, self.author, draft, roster)
 
     def _apply(self, args: dict, creating: bool) -> dict:
-        """同轮最多申请一次。确认后只开放一次交稿机会，随后由导演和存档服务接管。"""
+        """确认前可修正参数，整轮最多弹出一次确认窗口。"""
         if self.submission and self.submission.result is not None:
             return self.submission.result
         if self.cancelled() or self.requested:
             return {"ok": False, "message": "本轮不能再次申请创作，请勿重试。"}
-        # 先占用本轮申请机会，避免无效草稿之后再用其他参数发起第二次申请。
-        self.requested = True
         try:
             prompt = self._prepare(args, creating)
-        except (ValueError, OSError, TimeoutError) as exc:
+        except (UnrecoverableScriptError, CorruptConversation) as exc:
+            self.requested = True
+            self.missing_cast = isinstance(exc, MissingCast)
             return {"ok": False, "message": str(exc)}
+        except (ValueError, OSError) as exc:
+            return {"ok": False, "message": str(exc)}
+        # 进入确认前关闭申请入口。驳回、关闭或确认后发生异常都不能再次弹窗。
+        self.requested = True
+        if self.cancelled():
+            return {"ok": False, "message": "本轮已停止"}
         answer = self.confirm(prompt)
         if self.cancelled() or answer is None:
             return {"ok": False, "message": "用户未确认创作，本轮不再申请，未生成或保存剧本。"}
