@@ -39,11 +39,13 @@ _MIME_TYPE_EXTENSIONS = {
 }
 
 _MODEL_ATTACHMENT_CAPABILITIES_PATH = Path(__file__).with_name("model_attachment_capabilities.json")
+# 魔搭使用 OpenAI 兼容路由。只在该渠道补充 LiteLLM 未识别的完整模型 ID。
+_MODELSCOPE_VISION_MODELS = {
+    "qwen/qwen2.5-vl-72b-instruct",
+    "qwen/qwen3-vl-30b-a3b-instruct",
+    "deepseek-ai/deepseek-flash",
+}
 _DEFAULT_IMAGE_UPLOAD_BLOCKLIST = [
-    "deepseek-ai/deepseek-v4-flash",
-    "openai/deepseek-ai/deepseek-v4-flash",
-    "deepseek-ai/DeepSeek-V4-Flash",
-    "openai/deepseek-ai/DeepSeek-V4-Flash",
     "deepseek-v4-pro",
     "deepseek/deepseek-v4-pro",
     "openai/deepseek-v4-pro",
@@ -95,14 +97,31 @@ def is_supported_image_file(path: str | Path) -> bool:
     return detect_image_mime_type(path) is not None
 
 
+def configured_model_supports_image_upload(settings: object) -> bool:
+    """让界面和发送端根据同一份连接解析规则判断图片能力。"""
+    from llm.configuration import resolve_config
+    from llm_model_utils import ensure_openai_compatible_model
+
+    connection = resolve_config(settings)
+    responses = connection.protocol == "responses"
+    return model_supports_image_upload(
+        ensure_openai_compatible_model(connection.model) if responses else connection.model,
+        provider=connection.provider,
+        use_default_deepseek_api=connection.provider == "deepseek_up",
+        allow_unknown=responses,
+    )
+
+
 def model_supports_image_upload(model: str, *, use_default_deepseek_api: bool = False,
-                                allow_unknown: bool = False) -> bool:
+                                allow_unknown: bool = False, provider: str = "") -> bool:
     """判断当前模型是否允许上传图片附件。"""
     if use_default_deepseek_api:
         return False
     if model_image_upload_is_blocked(model):
         return False
 
+    if provider == "modelscope" and _normalize_model_name(model).removeprefix("openai/") in _MODELSCOPE_VISION_MODELS:
+        return True
     if _litellm_supports_vision(model):
         return True
     return model_image_upload_is_force_allowed(model) or allow_unknown

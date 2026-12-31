@@ -609,7 +609,8 @@ class PetWindow(QWidget):
             busy or not bool(self.input.draft_upload_block_reason())
         )
         self.add_button.setEnabled(
-            not busy and self.host._current_model_supports_vision()
+            not busy and (self.host._current_model_supports_vision()
+                          or self.host._current_model_can_force_image_upload())
         )
         voice_label = (
             "结束录音"
@@ -672,8 +673,8 @@ class PetWindow(QWidget):
             paths, _ = QFileDialog.getOpenFileNames(
                 self, "选择图片", "", "图片 (*.png *.jpg *.jpeg *.webp *.gif *.bmp)"
             )
-            for path in paths:
-                self.input.request_add_draft_image_path(path)
+            if paths:
+                self.input.handle_dropped_paths(paths)
         finally:
             self.popup_open = False
 

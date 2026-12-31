@@ -719,6 +719,65 @@ class MessageInputTestCase(unittest.TestCase):
             reference_input.close()
             reference_input.deleteLater()
 
+    def test_modelscope_vision_models_work_in_composer_and_runtime(self) -> None:
+        from dp_local2 import DSLocalAndVoiceGen
+        from chat import attachments
+
+        models = {}
+        config = SimpleNamespace(
+            use_default_deepseek_api=SimpleNamespace(value=False),
+            enable_custom_llm_api_provider=SimpleNamespace(value=False),
+            llm_api_provider=SimpleNamespace(value="modelscope"),
+            llm_api_model=SimpleNamespace(value=models),
+            llm_api_base_url=SimpleNamespace(value={"modelscope": "https://api-inference.modelscope.cn/v1"}),
+            llm_api_key=SimpleNamespace(value={"modelscope": "test"}),
+        )
+        gui = ChatGUI.__new__(ChatGUI)
+        runtime = DSLocalAndVoiceGen.__new__(DSLocalAndVoiceGen)
+        runtime.d_sakiko_config = config
+        self.input.set_vision_support_checker(gui._current_model_supports_vision)
+        with mock.patch.object(qtUI, "d_sakiko_config", config), mock.patch.object(
+            attachments, "_litellm_supports_vision", return_value=False
+        ), mock.patch.object(attachments, "model_image_upload_is_force_allowed", return_value=False):
+            for model in ("Qwen/Qwen2.5-VL-72B-Instruct", "Qwen/Qwen3-VL-30B-A3B-Instruct",
+                          "deepseek-ai/deepseek-flash"):
+                with self.subTest(model=model):
+                    models["modelscope"] = model
+                    self.assertEqual(gui._current_litellm_model_name(), "openai/" + model)
+                    self.assertIsNone(gui._current_deepseek_file_service())
+                    self.assertTrue(runtime._current_model_supports_vision())
+                    path = self._create_temp_png()
+                    self._drop_paths([path])
+                    self.assertIn(path, self.input.pending_image_source_paths())
+            config.enable_custom_llm_api_provider.value = True
+            config.custom_llm_api_model = SimpleNamespace(value=models["modelscope"])
+            self.assertFalse(gui._current_model_supports_vision())
+            config.enable_custom_llm_api_provider.value = False
+            models["modelscope"] = "deepseek-ai/DeepSeek-V4-Flash"
+            self.assertFalse(gui._current_model_supports_vision())
+            self.assertTrue(gui._current_model_can_force_image_upload())
+            models["modelscope"] = "deepseek-ai/DeepSeek-V4-Pro"
+            self.assertFalse(gui._current_model_supports_vision())
+            self.assertFalse(gui._current_model_can_force_image_upload())
+
+    def test_picker_uses_drop_confirmation_for_unknown_but_not_blocked_models(self) -> None:
+        path = self._create_temp_png()
+        host = mock.Mock(user_input=self.input)
+        host.is_chat_busy.return_value = False
+        host._current_model_supports_vision.return_value = False
+        host._current_model_can_force_image_upload.return_value = True
+        host._choose_image_files = MethodType(ChatGUI._choose_image_files, host)
+        self.input.set_vision_support_checker(lambda: False)
+        self.input.set_image_upload_override_handlers(lambda: "openai/custom", lambda: True, lambda _: True)
+        with mock.patch.object(qtUI.QFileDialog, "getOpenFileNames", return_value=([path], "")) as picker:
+            ChatGUI._handle_add_image_button_clicked(host)
+            self.assertTrue(self.input.force_send_button.isVisible())
+            self.assertFalse(self.input.pending_image_source_paths())
+            host._current_model_can_force_image_upload.return_value = False
+            ChatGUI._handle_add_image_button_clicked(host)
+            picker.assert_called_once()
+            host._prompt_image_upload_unavailable.assert_called_once()
+
     def test_image_drop_adds_preview_without_inserting_path(self) -> None:
         """视觉模型可用时，拖入图片应添加草稿附件而不是插入路径。"""
         image_path = self._create_temp_png()

@@ -94,9 +94,9 @@ def test_main_toolbar_assets_and_status(viewer, monkeypatch):
     open_library = Mock()
     monkeypatch.setattr("multi_char_main.open_asset_library", open_library)
     row = window.top_layout
-    assert [row.itemAt(i).widget() for i in (0, 1, 3, 4, 5, 7)] == [
+    assert [row.itemAt(i).widget() for i in (0, 1, 3, 4, 5, 7, 8)] == [
         window.btn_settings, window.btn_close, window.btn_save, window.btn_assets,
-        window.play_bgm_btn, window.btn_toggle_chat_panel]
+        window.play_bgm_btn, window.btn_fullscreen, window.btn_toggle_chat_panel]
     assert not window.btn_assets.icon().isNull()
     window.btn_assets.click()
     open_library.assert_called_once_with(window, window.bgm_player)

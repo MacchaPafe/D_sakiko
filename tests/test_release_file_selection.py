@@ -35,6 +35,8 @@ class ReleaseFileSelectionTest(unittest.TestCase):
             fixture = Path(temp_dir)
             caches = {f"GPT_SoVITS/{package}/__pycache__/probe.pyc" for package in (
                 "ui_fluent_widget", "ui_qt", "ui_motion_editor", "ui_small_theater")}
+            # 按文件名强制纳入的启动脚本不能从本机验包目录再次进入候选包。
+            caches.update({".scratch/staging/安装程序.command", ".scratch/staging/修复程序.bat"})
             for relative in paths | caches:
                 target = fixture / relative
                 target.parent.mkdir(parents=True, exist_ok=True)

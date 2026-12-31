@@ -623,20 +623,14 @@ class MessageInput(QWidget):
         if unsupported_image_paths:
             self._pending_unsupported_image_paths = unsupported_image_paths
             model_name = self._current_model_name() or "当前模型"
-            unsupported_message = f"当前模型 {model_name} 不支持图片输入。"
-            if self._can_force_image_upload():
-                self.show_error(
-                    unsupported_message,
-                    show_switch_to_vision=self._can_switch_to_vision(),
-                    show_force_send=True,
-                    show_insert_filename=True,
-                )
-            else:
-                self.show_error(
-                    unsupported_message,
-                    show_switch_to_vision=self._can_switch_to_vision(),
-                    show_insert_filename=True,
-                )
+            can_force = self._can_force_image_upload()
+            self.show_error(
+                f"无法确认模型 {model_name} 是否支持图片输入。" if can_force
+                else f"当前模型 {model_name} 不支持图片输入。",
+                show_switch_to_vision=self._can_switch_to_vision(),
+                show_force_send=can_force,
+                show_insert_filename=True,
+            )
             return
         if error_message:
             self.show_error(error_message)

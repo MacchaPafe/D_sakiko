@@ -35,7 +35,7 @@ from chat.chat import (
 from chat.attachments import (
     chat_attachment_dir,
     import_image_attachment,
-    model_supports_image_upload,
+    configured_model_supports_image_upload,
     resolve_attachment_path,
 )
 from chat.remote_attachments import (
@@ -1793,14 +1793,7 @@ class DSLocalAndVoiceGen:
 
     def _current_model_supports_vision(self) -> bool:
         """判断当前 LiteLLM 模型是否支持视觉输入。"""
-        model = self._current_litellm_model_name()
-        from llm.configuration import resolve_config
-        return model_supports_image_upload(
-            model,
-            use_default_deepseek_api=bool(self.d_sakiko_config.use_default_deepseek_api.value),
-            allow_unknown=(resolve_config(self.d_sakiko_config).protocol == "responses" or bool(self.d_sakiko_config.enable_custom_llm_api_provider.value)
-                           and getattr(getattr(self.d_sakiko_config, "custom_llm_api_protocol", None), "value", "") == "responses"),
-        )
+        return configured_model_supports_image_upload(self.d_sakiko_config)
 
     @staticmethod
     def _image_source_paths_from_command(command: dict[str, object]) -> list[str]:

@@ -79,7 +79,7 @@ from chat.attachments import (
     add_model_image_upload_force_allow,
     delete_chat_attachment_dir,
     model_can_force_allow_image_upload,
-    model_supports_image_upload,
+    configured_model_supports_image_upload,
     resolve_attachment_path,
 )
 from chat.remote_attachments import (
@@ -3638,14 +3638,7 @@ class ChatGUI(QWidget):
 
     def _current_model_supports_vision(self) -> bool:
         """判断当前选择的大模型是否支持视觉输入。"""
-        model = self._current_litellm_model_name()
-        from llm.configuration import resolve_config
-        return model_supports_image_upload(
-            model,
-            use_default_deepseek_api=bool(d_sakiko_config.use_default_deepseek_api.value),
-            allow_unknown=(resolve_config(d_sakiko_config).protocol == "responses" or bool(d_sakiko_config.enable_custom_llm_api_provider.value)
-                           and getattr(getattr(d_sakiko_config, "custom_llm_api_protocol", None), "value", "") == "responses"),
-        )
+        return configured_model_supports_image_upload(d_sakiko_config)
 
     def _current_deepseek_file_service(self) -> DeepSeekFileServiceConfig | None:
         """从当前 UI 配置解析 DeepSeek Files 服务作用域。"""
@@ -3689,6 +3682,8 @@ class ChatGUI(QWidget):
             )
         if self._current_model_supports_vision():
             self.add_image_button.setToolTip("添加图片")
+        elif self._current_model_can_force_image_upload():
+            self.add_image_button.setToolTip("选择图片后可手动确认模型支持图片输入")
         elif self._deepseek_vision_switch_available():
             self.add_image_button.setToolTip("当前模型不支持图片，点击切换到视觉模型")
         else:
@@ -3737,7 +3732,7 @@ class ChatGUI(QWidget):
         if self.is_chat_busy():
             self._set_message_box_text("请等待当前回复完成后再添加图片。", notify_pet=True)
             return
-        if self._current_model_supports_vision():
+        if self._current_model_supports_vision() or self._current_model_can_force_image_upload():
             self._choose_image_files()
             return
         self._prompt_image_upload_unavailable()

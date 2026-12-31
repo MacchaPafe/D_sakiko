@@ -122,6 +122,17 @@ def render_script(reader, lines, pixels):
     reader.setHtml("".join(paragraphs))
 
 
+class ScriptPreview(QTextEdit):
+    """布局变化时让正在读末句的用户仍能看到末句，保留手动回看的位置。"""
+
+    def resizeEvent(self, event):
+        bar = self.verticalScrollBar()
+        at_end = bar.value() == bar.maximum()
+        super().resizeEvent(event)
+        if at_end:
+            bar.setValue(bar.maximum())
+
+
 class IdeaCard(QLabel):
     """支持自动换行、鼠标和键盘选用的灵感卡。"""
 
@@ -546,7 +557,7 @@ class GenerationForm(QWidget):
         heading.addStretch()
         heading.addWidget(label(f"共 {len(messages)} 句", "hint"))
         grid.addLayout(heading, 0, 1)
-        self.script = QTextEdit()
+        self.script = ScriptPreview()
         self.script.setReadOnly(True)
         self.script.setObjectName("scriptPreview")
         self.script.setMinimumHeight(self.px * 7)

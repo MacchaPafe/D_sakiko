@@ -51,6 +51,7 @@
     ],
     "hard_exclude": [
       ".git/**",
+      ".scratch/**",
       ".updates/**",
       ".update_backup/**",
       ".repair_backup/**",
