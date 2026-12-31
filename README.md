@@ -14,7 +14,7 @@
 
 ### 数字小祥 · 多模态桌面/移动端虚拟角色 Agent
 
-[![Version](https://img.shields.io/badge/Version-4.1.0-72B4E0?style=for-the-badge)](https://github.com/MacchaPafe/D_sakiko/releases)
+[![Version](https://img.shields.io/badge/Version-4.5.0-72B4E0?style=for-the-badge)](https://github.com/MacchaPafe/D_sakiko/releases)
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-152232?style=for-the-badge)](#软件包下载与快速开始)
 [![QQ Group](https://img.shields.io/badge/QQ交流群-1026822753-F06C8E?style=for-the-badge)](#社区与支持)
 [![Afdian](https://img.shields.io/badge/爱发电-赞助支持-946ce6?style=for-the-badge&logo=aifadian&logoColor=white)](https://afdian.com/a/MacchaPafe)
@@ -218,7 +218,7 @@
 ## 技术栈与主要依赖
 
 本项目集成并改进了以下开源项目与模型：
-* **Live2D 渲染**：基于 [live2d-py](https://github.com/Arkueid/live2d-py) 深度定制维护的 C++ 渲染管线（支持 Cubism V2 / V3 与 PyQt5 / Pygame / OpenGL 原生透明窗口）。
+* **Live2D 渲染**：基于 [live2d-py](https://github.com/Arkueid/live2d-py) 定制的 [DSakiko 渲染分支](https://github.com/yan-xiaoo/live2d-py)（支持 Cubism V2 / V3 与 PyQt5 / Pygame / OpenGL 原生透明窗口）。
 * **界面框架**：PyQt5 & QFluentWidgets / FastAPI + WebSocket + React + Vite（移动端 WebUI）。
 * **语音合成与识别**：[GPT-SoVITS](https://github.com/RVC-Boss/GPT-SoVITS)（V2ProPlus / V4） & Faster-Whisper（基于 OpenAI Whisper 模型）。
 * **情感识别**：基于 [Bert-base-Chinese](https://huggingface.co/google-bert/bert-base-chinese) 结合 [OCEMOTION 数据集](https://aistudio.baidu.com/datasetdetail/100731) 微调的七分类文本情感识别模型。
@@ -237,13 +237,21 @@
 
 ## 版本更新记录
 
-### v4.0.0 ~ v4.1.0
+### v4.5.0 — 在聊天里一起写剧本
+
+* **AI 小剧场** 支持从一句灵感生成多角色剧本。在主聊天里可以请角色续写或只改其中一段，再到导演模式调整站位、动作和转场，批量配音后全屏播放。
+* **对话与工具** 新增网页阅读和 API 额度查询，支持 OpenAI Responses 协议及使用 ChatGPT 账号登录。可以按模型设置上下文上限，并为不同类型的请求设置超时时间。具体能力取决于所选服务和模型。
+* **图片对话** 修复魔搭渠道下部分 Qwen VL 和 DeepSeek Flash 模型无法上传图片的问题。对未识别且允许手动开启的模型，拖入或选择图片时均可确认开启。
+* **Live2D** 升级至 [live2d-py 1.0.0+d_sakiko.2](https://github.com/yan-xiaoo/live2d-py/releases/tag/v1.0.0%2Bd_sakiko.2)，修复部分 V2 模型嘴部透明边缘出现杂色的问题。
+
+从 **4.0.1** 升级时，macOS 更新器会自动同步依赖。请保持联网，等待更新完成后再启动程序。
+
+### 4.x 系列功能回顾
 * **新增原生透明桌宠形态**：角色可直接驻留桌面，支持文字/语音对话、轮廓外鼠标穿透、滚轮缩放、非抢焦点交互，以及闲置 120 秒自动卸载语音/识别模型节省显存。
 * **新增统一图形启动器 & 全新品牌 Logo**：将桌面端、WebUI、小剧场、模型下载器、动作组编辑器、参数配置、在线更新与程序修复全部整合至统一启动器，实装全新的中英文与方形图标 Logo。
 * **Live2D 模型下载器 V2 重构**：接入自维护托管源，新增支持 OurNotes 高精度 V3 模型（含 **夢限大MewType、millsage、一家Dumb Rock!** 等 13 个分类），支持一键下载角色模型、额外服装、故事模式背景图与 WebUI 聊天头像。
 * **V3 动作与表情解耦系统 & 全新编辑器**：V3 模型支持动作与表情双通道独立选择与自由搭配；重写动作组编辑器，支持方向预览、组合预设管理，并内置**自定义表情参数制作器**。
 * **小剧场演出编排器与交互大升级**：新增多轨时间轴演出编排模式，支持**角色上下场、中途切换背景、黑场转场、无角色旁白、未发言角色姿态延续与面对面动作**；支持“先生成纯文本剧本、修改后再一键批量补齐配音”、插入/删除/修改台词，支持自动连播/手动逐句推进/从指定句播放，以及原文/译文/双语字幕模式切换。
-* **支持 OpenAI Responses 协议 & Sign in with ChatGPT**：支持任意兼容 Responses 协议的服务端，并支持通过官方 OAuth 登录直接使用 ChatGPT 订阅账号额度对话；支持自定义模型输入上下文上限与分类请求超时设置。
 * **祥子黑白形态与面具能力升级**：黑祥与白祥各自拥有独立默认模型与可选服装目录，切换形态自动恢复对应服装；新增面具动作绑定编辑器。
 * **回放体验与反馈机制**：历史消息回放支持随时打断与纯文本阅读回放；支持逐个开关 Agent 工具；新增应用内点赞/点踩与意见反馈机制。
 
